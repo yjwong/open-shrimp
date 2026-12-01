@@ -528,6 +528,11 @@ def _build_provision_scripts(
 
         # Enable fstrim for disk space reclamation.
         systemctl enable --now fstrim.timer
+
+        # Keep /tmp off Ubuntu's default tmpfs: with no swap in the guest,
+        # anything left in /tmp pins RAM.  Takes effect from the next boot;
+        # this boot's /tmp already carries Lima's shares, so it stays put.
+        systemctl mask tmp.mount
     """)
     scripts.append({"mode": "system", "script": base_script})
 

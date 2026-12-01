@@ -733,8 +733,17 @@ def _build_cloud_init_user_data(
             )
 
     # Build runcmd entries.
+    # Ubuntu mounts /tmp as a tmpfs sized at half of RAM.  The guest has no
+    # swap, so whatever an agent leaves in /tmp (clones, build output) can
+    # never be paged out, and a full /tmp OOM-kills processes across the guest
+    # instead of failing the one write.  Masking keeps /tmp on the overlay
+    # from the next boot on; the lazy unmount moves this boot over too, and
+    # is safe here because ensure_mounts only puts shares under /tmp after
+    # cloud-init has finished.
     runcmd = textwrap.dedent("""\
         runcmd:
+          - systemctl mask tmp.mount
+          - umount -l /tmp
           - systemctl enable --now fstrim.timer
     """)
 
