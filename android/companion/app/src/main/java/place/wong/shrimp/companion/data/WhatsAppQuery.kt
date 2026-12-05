@@ -99,6 +99,7 @@ object WhatsAppQuery {
                cpj.raw_string AS phone_jid,
                c.subject,
                COALESCE(c.sort_timestamp, 0) AS sort_timestamp,
+               COALESCE(c.archived, 0) AS archived,
                (SELECT COUNT(*) FROM message m
                  WHERE m.chat_row_id = c._id
                    AND m._id > $recentFrom
@@ -226,8 +227,18 @@ object WhatsAppQuery {
      *
      * Newest first with a limit, reversed in Kotlin, so the tail is an index
      * seek on `(chat_row_id, _id)` rather than a walk of the whole chat.
+     *
+     * *floored* adds `m.timestamp > ?`, the `after` bound of a conversation
+     * read, in epoch milliseconds as the column stores them. It filters the
+     * rows the seek returns rather than steering the seek, so the newest
+     * `LIMIT` rows past the floor come back and the one-past-the-limit row
+     * still means more exist after it. A floor newer than every message in a
+     * chat walks that chat's whole index range to find nothing; the walk is
+     * of one chat, never the store. The unfloored form carries no timestamp
+     * test at all, because `NULL > x` is not true and a row with no timestamp
+     * would silently drop out of a handover. Bind it with [recentMessagesArgs].
      */
-    fun recentMessages(): String = """
+    fun recentMessages(floored: Boolean = false): String = """
         SELECT m._id AS id, m.key_id, m.from_me, m.timestamp, m.message_type, m.text_data,
                c.subject,
                cj.raw_string AS chat_jid, cj.server AS chat_server,
@@ -246,10 +257,25 @@ object WhatsAppQuery {
         LEFT JOIN jid spj ON spj._id = sm.jid_row_id
         LEFT JOIN message_media mm ON mm.message_row_id = m._id
         WHERE m.chat_row_id = ?
-          AND m.message_type IN ($ACCEPTED_TYPES)
+          AND m.message_type IN ($ACCEPTED_TYPES)${if (floored) "\n          AND m.timestamp > ?" else ""}
         ORDER BY m._id DESC
         LIMIT ?
     """.trimIndent()
+
+    /**
+     * The bind arguments for [recentMessages], in placeholder order.
+     *
+     * *after* null means no floor, and picks the statement without one; the
+     * statement and its arguments are chosen together here so the two cannot
+     * disagree about how many placeholders there are. *scan* is the row limit
+     * as the caller wants it scanned, one past what it may keep.
+     */
+    fun recentMessagesArgs(chatRowId: Long, after: Long?, scan: Int): Array<String> =
+        if (after == null) {
+            arrayOf(chatRowId.toString(), scan.toString())
+        } else {
+            arrayOf(chatRowId.toString(), after.toString(), scan.toString())
+        }
 
     /**
      * The one chat a JID names, and what a handover labels it with.
@@ -264,7 +290,8 @@ object WhatsAppQuery {
                cj.raw_string AS jid,
                cj.server AS server,
                cpj.raw_string AS phone_jid,
-               c.subject
+               c.subject,
+               COALESCE(c.archived, 0) AS archived
         FROM chat c
         JOIN jid cj ON cj._id = c.jid_row_id
         LEFT JOIN jid_map cm ON cm.lid_row_id = c.jid_row_id

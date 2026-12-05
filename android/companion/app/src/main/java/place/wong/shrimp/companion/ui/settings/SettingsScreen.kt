@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import place.wong.shrimp.companion.data.LogStore
+import place.wong.shrimp.companion.data.ReadAllowlist
 import place.wong.shrimp.companion.ui.rememberApprover
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -46,6 +47,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenPairing: () -> Unit,
     onOpenWhatsAppChats: () -> Unit,
+    onOpenReadAllowlist: () -> Unit,
     vm: SettingsViewModel = viewModel(),
 ) {
     val logs by LogStore.lines.collectAsStateWithLifecycle()
@@ -57,6 +59,7 @@ fun SettingsScreen(
     var selectedChats by remember { mutableIntStateOf(0) }
     var watching by remember { mutableStateOf(false) }
     var stalled by remember { mutableStateOf(false) }
+    var readMode by remember { mutableStateOf(ReadAllowlist.DEFAULT.mode) }
     // Both LinkedIn grants are made in system screens this one is left for, so
     // coming back is the only moment either can have changed.
     var linkedIn by remember { mutableStateOf(LinkedInCaptureState(false, false, null)) }
@@ -64,6 +67,7 @@ fun SettingsScreen(
         selectedChats = vm.whatsappChatCount()
         watching = vm.whatsappWatching()
         stalled = vm.whatsappStalled()
+        readMode = vm.readMode()
         linkedIn = vm.linkedInCapture()
         onPauseOrDispose { }
     }
@@ -151,6 +155,17 @@ fun SettingsScreen(
                         },
                     ) { Text("Restart reading from now") }
                 }
+                Text(
+                    when (readMode) {
+                        ReadAllowlist.Mode.EVERYTHING_EXCEPT ->
+                            "Agents may ask to read any chat except the ones you exclude."
+                        ReadAllowlist.Mode.ONLY_THESE ->
+                            "Agents may ask to read only the chats you pick."
+                        ReadAllowlist.Mode.OFF -> "Agents may not read any chat."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                OutlinedButton(onClick = onOpenReadAllowlist) { Text("Choose what agents may read") }
             }
 
             Section("LinkedIn") {

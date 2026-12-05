@@ -12,7 +12,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import unicodedata
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +25,7 @@ from open_shrimp.db import ChatScope
 
 from open_shrimp.handlers.state import (
     CONFIG_WRITE_APPROVE_PREFIX as _CONFIG_WRITE_APPROVE_PREFIX,
+    CONVERSATION_READ_APPROVE_PREFIX as _CONVERSATION_READ_APPROVE_PREFIX,
     HOST_BASH_APPROVE_PREFIX as _HOST_BASH_APPROVE_PREFIX,
     _approval_futures,
     _approval_metadata,
@@ -103,9 +106,10 @@ async def resolve_approval_from_device(
             continue
         if future.done():
             return False
-        # The host-escape and config-write flows edit their own message
-        # unconditionally and never read ``_approval_resolved_via``, so only
-        # the standard path needs the "resolved on phone" marker.
+        # The host-escape, config-write and conversation-read flows edit
+        # their own message unconditionally and never read
+        # ``_approval_resolved_via``, so only the standard path needs the
+        # "resolved on phone" marker.
         if prefix == STANDARD_APPROVE_PREFIX:
             _approval_resolved_via[tool_use_id] = RESOLVED_VIA_ANDROID
         future.set_result(approve)
@@ -766,6 +770,141 @@ async def _send_config_write_approval(
 
 
 # ---------------------------------------------------------------------------
+# Conversation-read approval — read_conversation's own card, on every call.
+#
+# The tool sits in allowed_tools, so can_use_tool never sees it and no
+# ApprovalRule, accept-all grant or containerized fast-path can answer for
+# the user.  This card is the only gate, and it offers nothing that outlives
+# the one call: an agent that has just read untrusted text must not be able
+# to pull another chat without a fresh tap.  Like the other cards it has no
+# deadline of its own; it waits until answered or until the session ends
+# and retires it.
+# ---------------------------------------------------------------------------
+
+
+_CONVERSATION_READ_DENY_PREFIX = "rd_deny:"
+_MAX_CARD_NAME_CHARS = 64
+
+
+def _card_safe(text: str) -> str:
+    """*text* without format characters, capped for one line of a card.
+
+    Names come from other people.  A bidi override (U+202E) in a group
+    subject would reorder the identifier printed after it, which is the one
+    thing on the card a name must not be able to disguise.
+    """
+    cleaned = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > _MAX_CARD_NAME_CHARS:
+        cleaned = cleaned[: _MAX_CARD_NAME_CHARS - 1] + "…"
+    return cleaned
+
+
+def _card_identifier(identifier: str) -> str:
+    """A group JID shortened to its head and server, anything else as is."""
+    local, at, server = identifier.partition("@")
+    if at and len(local) > 10:
+        return f"{local[:7]}…@{server}"
+    return identifier
+
+
+def _card_date(moment: datetime) -> str:
+    """``30 Nov``, with the year when it is not this one and the time when
+    it is not midnight, in the offset the agent gave."""
+    text = f"{moment.day} {moment:%b}"
+    if moment.year != datetime.now(moment.tzinfo).year:
+        text += f" {moment.year}"
+    if (moment.hour, moment.minute) != (0, 0):
+        text += f" {moment:%H:%M}"
+    return text
+
+
+def format_conversation_read_card(
+    *,
+    platform: str,
+    kind: str,
+    name: str | None,
+    identifier: str,
+    limit: int,
+    after: datetime | None,
+) -> str:
+    """The card's question: which conversation, told apart how, and how much.
+
+    The identifier always sits next to the name.  A group renamed after a
+    contact still reads as a group with an ``@g.us`` id, so it cannot pass
+    for a one-to-one chat with a known number.
+    """
+    shown_id = escape_rich_inline(_card_identifier(identifier))
+    label = _card_safe(name) if name else ""
+    who = (
+        f"**{escape_rich_inline(label)}** ({shown_id})" if label
+        else f"**{shown_id}**"
+    )
+    window = f"last {limit} message{'s' if limit != 1 else ''}"
+    if after is not None:
+        window += f" since {_card_date(after)}"
+    return (
+        f"📖 Read {escape_rich_inline(platform)} {escape_rich_inline(kind)} "
+        f"{who} — {escape_rich_inline(window)}?"
+    )
+
+
+def _conversation_read_keyboard(tool_use_id: str) -> InlineKeyboardMarkup:
+    """[Allow] [Deny], and nothing that grants anything beyond this call."""
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            "Allow",
+            callback_data=f"{_CONVERSATION_READ_APPROVE_PREFIX}{tool_use_id}",
+        ),
+        InlineKeyboardButton(
+            "Deny",
+            callback_data=f"{_CONVERSATION_READ_DENY_PREFIX}{tool_use_id}",
+        ),
+    ]])
+
+
+async def request_conversation_read_approval(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    thread_id: int | None = None,
+) -> bool:
+    """Post *text* as an Allow/Deny card and wait; True once allowed.
+
+    Deliberately absent from ``_approval_metadata``, which is what
+    ``_auto_resolve_pending_approvals`` walks when the user grants a
+    session rule to something else.
+    """
+    tool_use_id = f"rd{os.urandom(6).hex()}"
+    approve_data = f"{_CONVERSATION_READ_APPROVE_PREFIX}{tool_use_id}"
+    deny_data = f"{_CONVERSATION_READ_DENY_PREFIX}{tool_use_id}"
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future[bool] = loop.create_future()
+    _approval_futures[approve_data] = future
+    _approval_futures[deny_data] = future
+    scope = ChatScope(chat_id=chat_id, thread_id=thread_id)
+    pending = None
+    try:
+        sent_msg = await send_rich(
+            bot, chat_id, text,
+            thread_id=thread_id,
+            reply_markup=_conversation_read_keyboard(tool_use_id),
+        )
+        pending = register_pending_approval(
+            scope, chat_id, sent_msg.message_id, future, bot=bot, text=text,
+        )
+        approved = await future
+    finally:
+        release_pending_approval(scope, pending)
+        _approval_futures.pop(approve_data, None)
+        _approval_futures.pop(deny_data, None)
+
+    outcome = "✅ *Allowed\\.*" if approved else "❌ *Denied\\.*"
+    await _close_card(bot, chat_id, sent_msg.message_id, f"{text}\n\n{outcome}")
+    return approved
+
+
+# ---------------------------------------------------------------------------
 # Auto-resolve parallel pending approvals after "accept all" actions
 # ---------------------------------------------------------------------------
 
@@ -1139,21 +1278,24 @@ async def handle_approval_callback(
             )
         return True
 
-    # host_bash (sudo mode) and config-write approve/deny.  Both senders own
-    # their card's text and edit it themselves once the future resolves, so
-    # this only has to answer the tap.
+    # host_bash (sudo mode), config-write and conversation-read approve/deny.
+    # Each sender owns its card's text and edits it itself once the future
+    # resolves, so this only has to answer the tap.
     _OWN_CARD_PREFIXES = (
         _HOST_BASH_APPROVE_PREFIX, _HOST_BASH_DENY_PREFIX,
         _CONFIG_WRITE_APPROVE_PREFIX, _CONFIG_WRITE_DENY_PREFIX,
+        _CONVERSATION_READ_APPROVE_PREFIX, _CONVERSATION_READ_DENY_PREFIX,
     )
     if data.startswith(_OWN_CARD_PREFIXES):
         future = _approval_futures.get(data)
         if not future or future.done():
             await query.answer("This approval is no longer live.")
             return True
-        approved = data.startswith(
-            (_HOST_BASH_APPROVE_PREFIX, _CONFIG_WRITE_APPROVE_PREFIX),
-        )
+        approved = data.startswith((
+            _HOST_BASH_APPROVE_PREFIX,
+            _CONFIG_WRITE_APPROVE_PREFIX,
+            _CONVERSATION_READ_APPROVE_PREFIX,
+        ))
         future.set_result(approved)
         await query.answer("Approved." if approved else "Denied.")
         return True

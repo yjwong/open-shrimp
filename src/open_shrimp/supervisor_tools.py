@@ -254,6 +254,8 @@ def _context_summary(name: str, config: Config) -> dict[str, Any]:
         summary["additional_directories"] = list(ctx.additional_directories)
     if ctx.mcp:
         summary["mcp_servers"] = sorted(ctx.mcp)
+    if ctx.read_sources:
+        summary["read_sources"] = list(ctx.read_sources)
     return summary
 
 

@@ -63,6 +63,60 @@ object HandoverText {
     const val SENT = "Sent — pick it up in Telegram"
 }
 
+/**
+ * One on-demand read the host wants answered, as `GET /api/reads/{id}` gives it.
+ *
+ * Everything here is the host's say-so and is treated as a request, not as a
+ * description of any chat: whether [conversationId] may be read is decided
+ * from the store, by [ReadAllowlist], and whether it is a group comes from the
+ * JID the store holds, not from anything in this.
+ */
+data class ReadSpec(
+    val requestId: String,
+    /** The event source asked of. This phone answers `whatsapp` and refuses the rest. */
+    val source: String,
+    /** [OP_LIST] or [OP_READ]; anything else is answered `unavailable`. */
+    val op: String,
+    /** List only: narrows the listing with [WhatsAppChat.matches]. */
+    val query: String?,
+    /** Read only: the raw chat JID a listing returned. */
+    val conversationId: String?,
+    /** Read only: the timestamp floor, epoch milliseconds; null for none. */
+    val after: Long?,
+    val limit: Int,
+) {
+    companion object {
+        const val OP_LIST = "list"
+        const val OP_READ = "read"
+
+        /** The error codes a result body may carry. */
+        const val NOT_ALLOWED = "not_allowed"
+        const val UNAVAILABLE = "unavailable"
+        const val NOT_FOUND = "not_found"
+
+        /**
+         * The spec out of the host's answer.
+         *
+         * `opt` rather than `optString` and friends throughout: those render
+         * an explicit JSON null as the string "null" or as zero, and a null
+         * `after` read as 0 would be a floor at 1970 rather than no floor, and
+         * a null query read as "null" would search for the word.
+         */
+        fun parse(text: String): ReadSpec {
+            val json = JSONObject(text)
+            return ReadSpec(
+                requestId = json.getString("request_id"),
+                source = json.getString("source"),
+                op = json.getString("op"),
+                query = json.opt("query") as? String,
+                conversationId = json.opt("conversation_id") as? String,
+                after = (json.opt("after") as? Number)?.toLong(),
+                limit = (json.opt("limit") as? Number)?.toInt() ?: 0,
+            )
+        }
+    }
+}
+
 /** Thin coroutine wrapper over the OpenShrimp HTTP endpoints used by the companion app. */
 class ServerApi(private val http: OkHttpClient = defaultClient()) {
 
@@ -308,17 +362,7 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
         deviceId: String,
         handover: WhatsAppHandover,
     ): HandoverResult = withContext(Dispatchers.IO) {
-        val rows = JSONArray()
-        for (message in handover.messages) rows.put(message.toHandoverJson())
-        val chat = JSONObject()
-            .put("jid", handover.jid)
-            .put("name", handover.name)
-            .put("subject", handover.subject)
-        val body = JSONObject()
-            .put("chat", chat)
-            .put("truncated", handover.truncated)
-            .put("messages", rows)
-            .toString()
+        val body = handoverJson(handover).toString()
         val text = signedPost(
             "$baseUrl/api/whatsapp/handovers",
             deviceId,
@@ -326,6 +370,56 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
             body,
         )
         handoverResult(text)
+    }
+
+    /**
+     * Claim an on-demand read and fetch what it asks for, or null when the
+     * host says it is not this phone's to answer.
+     *
+     * 409 means another paired device claimed it first and 410 that it
+     * expired or never existed. Both are an ordinary end to the request and
+     * get no answer: the host has already stopped waiting for this phone.
+     * Anything else fails, and the caller cannot answer a request it could
+     * not claim.
+     */
+    suspend fun claimRead(baseUrl: String, deviceId: String, requestId: String): ReadSpec? =
+        withContext(Dispatchers.IO) {
+            val url = "$baseUrl/api/reads/${urlEncode(requestId)}"
+            val request = SigningKeys.sign(Request.Builder().url(url), "GET", url, "", deviceId)
+                .get().build()
+            http.newCall(request).execute().use { response ->
+                if (response.code == 409 || response.code == 410) return@withContext null
+                val text = response.body?.string().orEmpty()
+                check(response.isSuccessful) {
+                    "Read request fetch failed: ${hostError(text) ?: "HTTP ${response.code} $text"}"
+                }
+                ReadSpec.parse(text)
+            }
+        }
+
+    /**
+     * Answer a claimed read with *body*, one of [readListBody], [readChatBody]
+     * or [readErrorBody]. Returns false when the host has given up on the
+     * request (409 or 410), which leaves nothing to do; other failures throw.
+     */
+    suspend fun answerRead(
+        baseUrl: String,
+        deviceId: String,
+        requestId: String,
+        body: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val url = "$baseUrl/api/reads/${urlEncode(requestId)}"
+        val request = SigningKeys.sign(Request.Builder().url(url), "POST", url, body, deviceId)
+            .post(body.toRequestBody(JSON))
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (response.code == 409 || response.code == 410) return@withContext false
+            val text = response.body?.string().orEmpty()
+            check(response.isSuccessful) {
+                "Read answer failed: ${hostError(text) ?: "HTTP ${response.code} $text"}"
+            }
+            true
+        }
     }
 
     /**
@@ -484,6 +578,59 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
             } catch (e: JSONException) {
                 null
             }
+
+        /**
+         * A list answer: the chats as the host's `list_conversations` shows
+         * them, most recently active first, already narrowed by the query and
+         * the allowlist and cut to the limit.
+         *
+         * `name` and `phone` are explicit JSON nulls rather than absent keys,
+         * because `put(key, null)` removes the key and the contract has every
+         * row carry all five.
+         */
+        fun readListBody(chats: List<WhatsAppChat>, omitted: Int): String {
+            val rows = JSONArray()
+            for (chat in chats) {
+                rows.put(
+                    JSONObject()
+                        .put("jid", chat.jid)
+                        .put("name", chat.name ?: JSONObject.NULL)
+                        .put("phone", chat.phone ?: JSONObject.NULL)
+                        .put("last_activity", chat.lastActivity)
+                        .put("archived", chat.archived),
+                )
+            }
+            return JSONObject().put("chats", rows).put("omitted", omitted).toString()
+        }
+
+        /**
+         * A read answer: the handover body, with the chat's `archived` flag
+         * added. The flag rides only here; the `/handovers` route does not
+         * take it.
+         */
+        fun readChatBody(chat: WhatsAppHandover): String {
+            val json = handoverJson(chat)
+            json.getJSONObject("chat").put("archived", chat.archived)
+            return json.toString()
+        }
+
+        /** A refusal or failure, one of the [ReadSpec] error codes. */
+        fun readErrorBody(code: String, detail: String? = null): String =
+            JSONObject().put("error", code).apply { if (detail != null) put("detail", detail) }.toString()
+
+        /** One chat's transcript under the host's handover wire names. */
+        private fun handoverJson(handover: WhatsAppHandover): JSONObject {
+            val rows = JSONArray()
+            for (message in handover.messages) rows.put(message.toHandoverJson())
+            val chat = JSONObject()
+                .put("jid", handover.jid)
+                .put("name", handover.name)
+                .put("subject", handover.subject)
+            return JSONObject()
+                .put("chat", chat)
+                .put("truncated", handover.truncated)
+                .put("messages", rows)
+        }
 
         /**
          * One row, under the host's wire names.

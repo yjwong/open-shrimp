@@ -61,6 +61,7 @@ export interface ContextConfig {
   default_for_chats?: number[];
   locked_for_chats?: number[];
   sandbox?: SandboxConfig | null;
+  read_sources?: string[];
 }
 
 export interface AppConfig {
@@ -68,6 +69,9 @@ export interface AppConfig {
   allowed_users: number[];
   default_context: string;
   backend?: string | null;
+  // Event sources a context may list in read_sources. Sent by the server for
+  // the editor and ignored on save.
+  read_source_options?: string[];
 }
 
 export const BACKENDS = ["claude_sdk", "opencode"] as const;

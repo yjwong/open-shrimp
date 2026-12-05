@@ -63,8 +63,30 @@ async def config_get_endpoint(request: Request) -> JSONResponse:
     # Strip review config (not editable via this UI).
     data.pop("review", None)
     data.pop("instance_name", None)
+    data["read_source_options"] = _read_source_options(config)
 
     return JSONResponse(data)
+
+
+def _read_source_options(config: Config) -> list[str]:
+    """Event source names a context's ``read_sources`` can usefully hold.
+
+    The running sources whose adapter serves reads, plus any name a context
+    already lists, so the editor can show and clear one that has stopped
+    qualifying.  Not part of the config: the editor reads it and never
+    sends it back.
+    """
+    from open_shrimp.events.base import SupportsRead
+    from open_shrimp.events.manager import get_active_adapter
+
+    names = [
+        source.name
+        for source in (config.events.sources if config.events else [])
+        if isinstance(get_active_adapter(source.name), SupportsRead)
+    ]
+    for ctx in config.contexts.values():
+        names.extend(n for n in ctx.read_sources if n not in names)
+    return names
 
 
 async def config_put_endpoint(request: Request) -> JSONResponse:

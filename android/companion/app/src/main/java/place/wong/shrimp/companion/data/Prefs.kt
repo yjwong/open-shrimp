@@ -95,6 +95,43 @@ class Prefs(context: Context) {
         sp.edit().putString(KEY_WHATSAPP_CHAT_FLOORS, json.toString()).commit()
     }
 
+    /**
+     * Which chats the host may read on demand; see [ReadAllowlist].
+     *
+     * Absent keys read as [ReadAllowlist.DEFAULT]. An unrecognised mode reads
+     * as [ReadAllowlist.Mode.OFF]: a stored value this build cannot interpret
+     * refuses every read rather than guessing at a wider one.
+     */
+    val readAllowlist: ReadAllowlist
+        get() {
+            val default = ReadAllowlist.DEFAULT
+            val mode = sp.getString(KEY_READ_MODE, null)?.let { stored ->
+                ReadAllowlist.Mode.entries.firstOrNull { it.name == stored } ?: ReadAllowlist.Mode.OFF
+            } ?: default.mode
+            return ReadAllowlist(
+                mode = mode,
+                // Copied for the same reason as whatsappChats.
+                denied = sp.getStringSet(KEY_READ_DENIED, null)?.toSet() ?: default.denied,
+                allowed = sp.getStringSet(KEY_READ_ALLOWED, null)?.toSet() ?: default.allowed,
+                includeGroups = sp.getBoolean(KEY_READ_GROUPS, default.includeGroups),
+                includeArchived = sp.getBoolean(KEY_READ_ARCHIVED, default.includeArchived),
+            )
+        }
+
+    /**
+     * Written through: a chat ticked off a moment before a read arrives must
+     * already be refused when the FCM service reads this back.
+     */
+    fun saveReadAllowlist(allowlist: ReadAllowlist) {
+        sp.edit()
+            .putString(KEY_READ_MODE, allowlist.mode.name)
+            .putStringSet(KEY_READ_DENIED, allowlist.denied)
+            .putStringSet(KEY_READ_ALLOWED, allowlist.allowed)
+            .putBoolean(KEY_READ_GROUPS, allowlist.includeGroups)
+            .putBoolean(KEY_READ_ARCHIVED, allowlist.includeArchived)
+            .commit()
+    }
+
     /** Whether new WhatsApp messages are watched for and sent on as they arrive. */
     var whatsappWatch: Boolean
         get() = sp.getBoolean(KEY_WHATSAPP_WATCH, false)
@@ -217,6 +254,11 @@ class Prefs(context: Context) {
         private const val KEY_WHATSAPP_CURSOR = "whatsapp_cursor"
         private const val KEY_WHATSAPP_STALLED = "whatsapp_stalled"
         private const val KEY_LINKEDIN_BROKEN_ID = "linkedin_broken_id"
+        private const val KEY_READ_MODE = "read_mode"
+        private const val KEY_READ_DENIED = "read_denied"
+        private const val KEY_READ_ALLOWED = "read_allowed"
+        private const val KEY_READ_GROUPS = "read_include_groups"
+        private const val KEY_READ_ARCHIVED = "read_include_archived"
         private const val KEY_LINKEDIN_BUBBLE_X = "linkedin_bubble_x"
         private const val KEY_LINKEDIN_BUBBLE_Y = "linkedin_bubble_y"
     }

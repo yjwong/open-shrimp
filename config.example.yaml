@@ -52,6 +52,18 @@ contexts:
     #   - -1001234567890  # Sets initial context for this group chat
     # locked_for_chats:
     #   - -1001234567890  # Locks this group chat to this context (cannot switch)
+    # read_sources:
+    #   - whatsapp        # Event sources (by name, from events.sources below)
+    #                     # whose conversations the agent may read on demand.
+    #   # Adds two tools. list_conversations finds a chat by name or number
+    #   # and goes through the normal approval prompt. read_conversation
+    #   # shows an Allow/Deny card on every call, naming the chat and its
+    #   # number or group id; it has no "allow for this session" option and
+    #   # is never auto-approved, sandboxed contexts included. Nothing reaches
+    #   # the phone until you tap Allow. The companion then applies its own
+    #   # read allowlist, so a chat it refuses is neither listed nor read.
+    #   # Each name must be a configured events source; only whatsapp
+    #   # sources support reads. Omit to leave both tools out.
     # sandbox:                     # Run the Claude CLI in an isolated sandbox.
     #   backend: libvirt           # "libvirt" (Linux), "lima" (macOS), or "hcs" (Windows).
     #                              # One per platform; each runs the context in its

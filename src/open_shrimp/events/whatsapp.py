@@ -15,6 +15,10 @@ topic.  Neither knows about the other — a handover moves no watermark and
 retires no id, so a chat that is both watched and handed over keeps
 delivering through the feed unchanged.
 
+A third path runs the other way: an on-demand read, where an agent asks and
+the phone answers one signed spec.  It emits nothing and touches no cursor;
+the transcript goes back to the waiting tool call, not to a topic.
+
 Restart-durable dedup for the feed lives on the phone, which advances its
 ``message._id`` watermark only after the host accepts a batch (the sink's own
 dedup is an in-memory LRU that a restart wipes).  That watermark is one-way,
@@ -25,10 +29,20 @@ that failed to reach a topic is not, and acknowledging it loses the message.
 """
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from open_shrimp.config import EventSourceConfig
-from open_shrimp.events.base import Delivery, DeliveryOutcome, EmitFn
+from open_shrimp.events.base import (
+    ConversationList,
+    ConversationRead,
+    ConversationRow,
+    Delivery,
+    DeliveryOutcome,
+    EmitFn,
+    ReadChannel,
+    ReadUnavailable,
+)
 from open_shrimp.events.format import DATE_CHARS, stamp_millis
 from open_shrimp.events.types import Event
 from open_shrimp.tool_cards import plural
@@ -358,12 +372,62 @@ def should_ingest(row: dict) -> bool:
     return bool(_text(row.get("key_id"))) and bool(_text(row.get("chat_jid")))
 
 
-class WhatsAppAdapter:
-    """EventSourceAdapter fed by the companion's signed uploads."""
+# ── On-demand reads: the phone answers one spec per request ──────────────
 
-    def __init__(self, source: EventSourceConfig) -> None:
+# The ``source`` every read spec carries.  The phone dispatches on it, so it
+# names the service rather than whatever the operator called the source.
+READ_SOURCE = "whatsapp"
+
+
+def _identifier(chat: dict) -> str:
+    """What tells this chat apart from a same-named one on an approval card.
+
+    The phone number for a one-to-one chat, shown with a leading ``+`` when
+    the phone sent bare digits; otherwise the JID, whose ``@g.us`` server is
+    what keeps a group renamed after a contact from passing as that contact.
+    """
+    jid = _text(chat.get("jid")) or "unknown"
+    phone = _text(chat.get("phone"))
+    if is_group_chat(chat) or phone is None:
+        return jid
+    return f"+{phone}" if phone.isdigit() else phone
+
+
+def _listed_row(chat: dict) -> ConversationRow:
+    last = chat.get("last_activity")
+    return ConversationRow(
+        id=chat["jid"],
+        name=_text(chat.get("name")),
+        identifier=_identifier(chat),
+        kind="group" if is_group_chat(chat) else "chat",
+        last_activity=(
+            datetime.fromtimestamp(last / 1000, tz=timezone.utc)
+            if isinstance(last, int) and not isinstance(last, bool)
+            else None
+        ),
+        archived=bool(chat.get("archived")),
+    )
+
+
+def _millis_of(moment: datetime | None) -> int | None:
+    return None if moment is None else int(moment.timestamp() * 1000)
+
+
+class WhatsAppAdapter:
+    """EventSourceAdapter fed by the companion's signed uploads.
+
+    With a *read_channel* it also answers :class:`SupportsRead` by sending a
+    spec to the phone and waiting for its signed answer.  The phone applies
+    its own allowlist to both list and read, so a chat it refuses is neither
+    listed nor read whatever the host asks.
+    """
+
+    def __init__(
+        self, source: EventSourceConfig, read_channel: ReadChannel | None = None,
+    ) -> None:
         self.name = source.name
         self._emit: EmitFn | None = None
+        self._read_channel = read_channel
 
     async def start(self, emit: EmitFn) -> None:
         self._emit = emit
@@ -431,3 +495,57 @@ class WhatsAppAdapter:
         if emit is None:
             raise RuntimeError("WhatsApp adapter is not started")
         return await emit(build_handover(self.name, payload))
+
+    async def _ask_phone(self, spec: dict[str, Any]) -> dict:
+        channel = self._read_channel
+        if channel is None:
+            raise ReadUnavailable(
+                "this server has no phone channel for WhatsApp reads"
+            )
+        return await channel({"source": READ_SOURCE, **spec})
+
+    async def list_conversations(
+        self, query: str | None, limit: int,
+    ) -> ConversationList:
+        """Chats matching *query*, most recent first, as the phone lists them.
+
+        The phone matches *query* (name, or digits against the number) before
+        it applies *limit*, so a chat quiet for months is still findable.
+        """
+        body = await self._ask_phone({
+            "op": "list",
+            "query": query,
+            "conversation_id": None,
+            "after": None,
+            "limit": limit,
+        })
+        return ConversationList(
+            platform="WhatsApp",
+            rows=[_listed_row(chat) for chat in body["chats"]],
+            omitted=body["omitted"],
+        )
+
+    async def read_conversation(
+        self, conversation_id: str, after: datetime | None, limit: int,
+    ) -> ConversationRead:
+        """The newest *limit* messages of one chat, after *after* if given.
+
+        Rendered by :func:`render_transcript`, so a pulled chat reads exactly
+        like a handed-over one.
+        """
+        body = await self._ask_phone({
+            "op": "read",
+            "query": None,
+            "conversation_id": conversation_id,
+            "after": _millis_of(after),
+            "limit": limit,
+        })
+        chat = body["chat"]
+        rows = sorted(body["messages"], key=lambda row: int(row["id"]))
+        truncated = bool(body["truncated"])
+        return ConversationRead(
+            conversation_id=conversation_id,
+            name=_text(chat.get("subject")) or _text(chat.get("name")),
+            text=render_transcript(chat, rows, truncated),
+            truncated=truncated,
+        )

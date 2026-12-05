@@ -959,6 +959,11 @@ def create_review_app(
 
     routes.extend(create_whatsapp_routes())
 
+    # Android companion on-demand conversation reads (spec fetch and answer).
+    from open_shrimp.conversation_reads import create_read_routes
+
+    routes.extend(create_read_routes())
+
     # Android companion LinkedIn conversation handover endpoint.
     from open_shrimp.linkedin_api import create_linkedin_routes
 

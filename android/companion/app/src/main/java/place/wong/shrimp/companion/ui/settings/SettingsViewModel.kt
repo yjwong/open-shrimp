@@ -12,6 +12,7 @@ import place.wong.shrimp.companion.WhatsAppWatcherService
 import place.wong.shrimp.companion.data.Forwarding
 import place.wong.shrimp.companion.data.LogStore
 import place.wong.shrimp.companion.data.Prefs
+import place.wong.shrimp.companion.data.ReadAllowlist
 
 /**
  * What still has to be granted before the LinkedIn bubble can appear, and
@@ -49,6 +50,9 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun whatsappChatCount(): Int = prefs.whatsappChatCount
 
     fun whatsappWatching(): Boolean = prefs.whatsappWatch
+
+    /** Which of the three read-allowlist modes is on, for the one-line summary. */
+    fun readMode(): ReadAllowlist.Mode = prefs.readAllowlist.mode
 
     /**
      * Turn the WhatsApp watcher on or off, and remember which.

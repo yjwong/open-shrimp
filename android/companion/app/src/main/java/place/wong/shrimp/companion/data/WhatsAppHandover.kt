@@ -30,7 +30,17 @@ data class WhatsAppHandover(
     val name: String?,
     /** Group subject; null for a one-to-one chat. Display only, untrusted. */
     val subject: String?,
+    /**
+     * `chat.archived` from the store. A conversation read checks it against
+     * the allowlist before anything is posted; the handover route does not
+     * send it.
+     */
+    val archived: Boolean,
     val messages: List<WhatsAppMessage>,
-    /** Whether the row limit or the transaction budget cut the read short. */
+    /**
+     * Whether the row limit or the transaction budget cut the read short.
+     * Under a timestamp floor it says more messages exist after the floor
+     * than were carried; messages before the floor are never counted.
+     */
     val truncated: Boolean,
 ) : Parcelable

@@ -201,6 +201,28 @@ class FcmPushSender:
             high_priority=True,
         )
 
+    async def send_read_request(
+        self,
+        *,
+        device: dict[str, Any],
+        request_id: str,
+    ) -> PushDeliveryResult:
+        """Wake the phone to fetch conversation-read spec *request_id*.
+
+        The id is the whole payload: the phone fetches the spec over a signed
+        GET, so no chat name or JID passes through Google.
+        """
+        if device.get("push_provider") != "fcm":
+            return PushDeliveryResult(status="unsupported_provider")
+        token = device.get("push_token")
+        if not isinstance(token, str) or not token:
+            return PushDeliveryResult(status="missing_token")
+        return await self._post_fcm_message(
+            token=token,
+            data={"type": "conversation_read", "request_id": request_id},
+            high_priority=True,
+        )
+
     async def send_transcription_ready(
         self,
         *,

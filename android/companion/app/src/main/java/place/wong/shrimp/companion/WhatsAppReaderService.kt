@@ -143,31 +143,56 @@ class WhatsAppReaderService : RootService() {
         }
 
         @Synchronized
-        override fun chats(): WhatsAppChats {
+        override fun chats(): WhatsAppChats = listChats(null)
+
+        @Synchronized
+        override fun findChats(query: String?): WhatsAppChats = listChats(query)
+
+        /**
+         * The listing, narrowed to the chats *needle* matches before any of
+         * the transaction budget is spent. A null or blank needle matches
+         * everything.
+         *
+         * The match needs each row's contact name, which is only known once
+         * the row is read, so it cannot be pushed into the SQL; every row is
+         * read and tested, and only a match is charged.
+         */
+        private fun listChats(needle: String?): WhatsAppChats {
             val db = requireDatabase()
             refreshContacts()
             val names = contactNames()
+            val wanted = needle?.takeIf { it.isNotBlank() }
+            val filtering = wanted != null
             val sql = WhatsAppQuery.chats(recentFrom = latestId - WhatsAppQuery.RECENT_WINDOW)
             val listed = query {
                 db.rawQuery(sql, null).use { c ->
                     val columns = ChatColumns(c)
-                    val rows = ArrayList<WhatsAppChat>(c.count)
+                    val rows = ArrayList<WhatsAppChat>(if (filtering) 16 else c.count)
                     var omitted = 0
                     var budget = MAX_CHAT_CHARS
                     while (c.moveToNext()) {
                         val row = columns.read(c, names) ?: continue
-                        rows.add(row)
-                        budget -= row.parcelChars()
+                        if (wanted != null && !row.matches(wanted)) continue
                         if (budget <= 0) {
                             // Ordered by recency, so what is dropped is the
-                            // oldest — and the count says how much.
-                            omitted = c.count - c.position - 1
-                            break
+                            // oldest, and the count says how much. Unfiltered,
+                            // every row left is one more; filtered, only the
+                            // matches are, so the rest are read to count them.
+                            if (!filtering) {
+                                omitted = c.count - c.position
+                                break
+                            }
+                            omitted += 1
+                            continue
                         }
+                        rows.add(row)
+                        budget -= row.parcelChars()
                     }
                     WhatsAppChats(rows, omitted)
                 }
             }
+            // A count, never the query: what someone searched for is as
+            // private as what they found.
             Log.i(TAG, "Listed ${listed.chats.size} chats, ${names.size} contacts known, ${listed.omitted} omitted")
             return listed
         }
@@ -298,25 +323,32 @@ class WhatsAppReaderService : RootService() {
         }
 
         @Synchronized
-        override fun handover(jid: String?, limit: Int): WhatsAppHandover {
+        override fun handover(jid: String?, limit: Int): WhatsAppHandover =
+            readChat(jid, NO_AFTER, limit)
+                ?: throw IllegalStateException("The message store does not carry that chat")
+
+        @Synchronized
+        override fun readChat(jid: String?, after: Long, limit: Int): WhatsAppHandover? {
             val db = requireDatabase()
             val wanted = jid.orEmpty()
             require(wanted.isNotEmpty()) { "A handover names one chat; none was given" }
             // The names are what makes a transcript readable rather than a
             // column of numbers, and this is the one call that can afford
-            // them: it happens because a person tapped, not because the log
-            // moved.
+            // them: it happens because a person tapped, or a person approved
+            // the read on Telegram, not because the log moved.
             refreshContacts()
             val names = contactNames()
-            val chat = query { chatRow(db, wanted, names) }
-                ?: throw IllegalStateException("The message store does not carry that chat")
+            val chat = query { chatRow(db, wanted, names) } ?: return null
             val capped = limit.coerceIn(1, WhatsAppQuery.HANDOVER_MESSAGES)
+            val floor = after.takeIf { it >= 0 }
             // One row past the limit, which is how older messages are found to
-            // exist without counting them.
+            // exist without counting them. Under a floor the extra row is
+            // itself past the floor, so it says more exist after it.
             val scanned = ArrayList<WhatsAppMessage>(capped + 1)
             query {
-                val args = arrayOf(chat.rowId.toString(), (capped + 1).toString())
-                db.rawQuery(WhatsAppQuery.recentMessages(), args).use { c ->
+                val sql = WhatsAppQuery.recentMessages(floored = floor != null)
+                val args = WhatsAppQuery.recentMessagesArgs(chat.rowId, floor, capped + 1)
+                db.rawQuery(sql, args).use { c ->
                     val columns = Columns(c)
                     while (c.moveToNext()) scanned.add(columns.read(c, names))
                 }
@@ -325,11 +357,12 @@ class WhatsAppReaderService : RootService() {
             // Read newest first so the rows dropped are the oldest; turned the
             // right way round here, because a transcript is read forwards.
             val messages = scanned.take(window.kept).asReversed()
-            Log.i(TAG, "Handing over ${messages.size} messages, truncated ${window.truncated}")
+            Log.i(TAG, "Read ${messages.size} messages of a chat, floored ${floor != null}, truncated ${window.truncated}")
             return WhatsAppHandover(
                 jid = chat.jid,
                 name = chat.name,
                 subject = chat.subject,
+                archived = chat.archived,
                 messages = messages,
                 truncated = window.truncated,
             )
@@ -359,6 +392,7 @@ class WhatsAppReaderService : RootService() {
                         rawName = names[raw],
                     ),
                     subject = c.getString(c.getColumnIndexOrThrow("subject")),
+                    archived = c.getInt(c.getColumnIndexOrThrow("archived")) != 0,
                 )
             }
 
@@ -777,6 +811,7 @@ class WhatsAppReaderService : RootService() {
         val jid: String,
         val name: String?,
         val subject: String?,
+        val archived: Boolean,
     )
 
     /**
@@ -854,6 +889,7 @@ class WhatsAppReaderService : RootService() {
         private val subjectCol = c.getColumnIndexOrThrow("subject")
         private val sortTimestampCol = c.getColumnIndexOrThrow("sort_timestamp")
         private val recentMessagesCol = c.getColumnIndexOrThrow("recent_messages")
+        private val archivedCol = c.getColumnIndexOrThrow("archived")
 
         /** The row, or null for a chat with no JID, which nothing could select. */
         fun read(c: Cursor, names: Map<String, String>): WhatsAppChat? {
@@ -872,6 +908,7 @@ class WhatsAppReaderService : RootService() {
                 phone = WhatsAppContacts.phone(phoneJid),
                 lastActivity = c.getLong(sortTimestampCol),
                 recentMessages = c.getInt(recentMessagesCol),
+                archived = c.getInt(archivedCol) != 0,
             )
         }
     }
@@ -950,6 +987,9 @@ class WhatsAppReaderService : RootService() {
         private const val MAX_CHAT_CHARS = 300_000
 
         private const val LATEST_MESSAGE_ID = "SELECT max(_id) FROM message"
+
+        /** What [IWhatsAppReader.readChat] takes as "no timestamp floor". */
+        private const val NO_AFTER = -1L
 
         /** Strings this row will write into the parcel, plus its fixed cost. */
         private fun WhatsAppMessage.parcelChars(): Int =

@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum, auto
 from typing import Protocol, runtime_checkable
 
@@ -128,3 +129,89 @@ class SupportsContext(Protocol):
     """
 
     async def fetch_context(self, context_ref: dict) -> str | None: ...
+
+
+class ReadUnavailable(Exception):
+    """A conversation read that produced no content, and why, for the agent.
+
+    Raised for every way a read can fail short of a bug: no phone answered,
+    the phone refused (its allowlist), the store was missing, a deadline
+    passed.  The tool layer turns it into an error result; it never escapes a
+    tool handler.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class ConversationRow:
+    """One listed conversation.
+
+    ``name`` is display text the source supplied and gates nothing.
+    ``identifier`` is what tells two same-named conversations apart on an
+    approval card: the phone number of a one-to-one chat, or the conversation
+    id itself for a group or a chat with no number.
+    """
+
+    id: str
+    name: str | None
+    identifier: str
+    kind: str  # "chat" or "group"
+    last_activity: datetime | None
+    archived: bool = False
+
+
+@dataclass(frozen=True)
+class ConversationList:
+    """Conversations matching a query, most recent first.
+
+    ``omitted`` counts the matches beyond the requested limit.  ``platform``
+    names the service on an approval card ("WhatsApp"), independent of what
+    the operator called the source.
+    """
+
+    platform: str
+    rows: list[ConversationRow]
+    omitted: int
+
+
+@dataclass(frozen=True)
+class ConversationRead:
+    """One conversation's messages, rendered as a transcript.
+
+    ``truncated`` is True when messages exist that the limit left out.
+    """
+
+    conversation_id: str
+    name: str | None
+    text: str
+    truncated: bool
+
+
+# Sends one read spec to whatever answers for the source and returns the
+# answer's body.  The adapter owns the spec and result shapes; the channel
+# owns delivery and deadlines, and raises ReadUnavailable when no answer
+# arrives.  Injected so ``events/`` keeps no transport dependency.
+ReadChannel = Callable[[dict], Awaitable[dict]]
+
+
+@runtime_checkable
+class SupportsRead(Protocol):
+    """Optional adapter capability: list and read conversations on demand.
+
+    Content is fetched only when an agent asks and a person approved, never
+    pushed.  Both methods raise :class:`ReadUnavailable` rather than return
+    partial results, and the caller wraps what they return in the untrusted
+    envelope: names, group subjects and messages are all written by other
+    people.
+    """
+
+    async def list_conversations(
+        self, query: str | None, limit: int
+    ) -> ConversationList: ...
+
+    async def read_conversation(
+        self, conversation_id: str, after: datetime | None, limit: int
+    ) -> ConversationRead: ...

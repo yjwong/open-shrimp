@@ -40,6 +40,23 @@ interface IWhatsAppReader {
     WhatsAppChats chats();
 
     /**
+     * The chats query picks out, most recently active first, matched with
+     * WhatsAppChat.matches before the transaction budget is spent.
+     *
+     * Filtering after chats() would only ever search what fitted in its
+     * transaction, so a chat quiet for months, past the budget, could never
+     * be found by name. Here every listed chat is tested and only the matches
+     * are charged against the budget. An empty or null query matches every
+     * chat and so is bounded the same way chats() is.
+     *
+     * No row limit is applied here. The caller removes chats its read
+     * allowlist refuses and only then takes its limit, so a limit applied on
+     * this side would come back short by however many refused chats it
+     * counted.
+     */
+    WhatsAppChats findChats(String query);
+
+    /**
      * The chat row ids the given JIDs name in the open snapshot, for
      * messagesAfter. One entry per JID given, in the same order, and -1 where
      * the store carries no such chat — so a selection that names no surviving
@@ -103,4 +120,17 @@ interface IWhatsAppReader {
      * truncated flag says older messages were left behind.
      */
     WhatsAppHandover handover(String jid, int limit);
+
+    /**
+     * handover with a timestamp floor, for a conversation read the host asked
+     * for: the newest limit messages whose timestamp is above after (epoch
+     * milliseconds), oldest first. after below zero means no floor, which is
+     * exactly handover. truncated then says more messages exist after the
+     * floor than were carried.
+     *
+     * Returns null when the store carries no chat under jid, where handover
+     * throws: a host asking about a chat that is not there gets a distinct
+     * answer from a store that could not be read.
+     */
+    WhatsAppHandover readChat(String jid, long after, int limit);
 }

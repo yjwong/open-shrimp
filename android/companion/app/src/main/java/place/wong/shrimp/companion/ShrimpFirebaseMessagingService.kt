@@ -33,6 +33,9 @@ class ShrimpFirebaseMessagingService : FirebaseMessagingService() {
             "port_forward_request" -> handlePortForwardRequest(data)
             "agent_status" -> AgentStatusNotifier.handle(this, data)
             "transcription_ready" -> handleTranscriptionReady(data)
+            // The push carries the request id alone; the spec is fetched over
+            // the signed channel, so no chat name or JID goes through Google.
+            "conversation_read" -> data["request_id"]?.let { ConversationReadService.start(this, it) }
         }
     }
 

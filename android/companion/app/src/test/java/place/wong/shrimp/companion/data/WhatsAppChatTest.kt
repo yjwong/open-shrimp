@@ -18,6 +18,7 @@ class WhatsAppChatTest {
         phone = phone,
         lastActivity = 0,
         recentMessages = 0,
+        archived = false,
     )
 
     @Test

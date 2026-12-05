@@ -32,6 +32,12 @@ data class WhatsAppChat(
      * was. Counting all of history costs seconds; see [WhatsAppQuery.chats].
      */
     val recentMessages: Int,
+    /**
+     * `chat.archived`, with a null column read as not archived. The read
+     * allowlist can refuse archived chats as a class, and it decides from
+     * this flag as the store has it, never from anything the host sent.
+     */
+    val archived: Boolean,
 ) : Parcelable {
 
     val isGroup: Boolean get() = jid.endsWith(GROUP_SUFFIX)

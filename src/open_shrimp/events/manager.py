@@ -8,7 +8,7 @@ import aiosqlite
 from telegram import Bot
 
 from open_shrimp.config import Config, EventSourceConfig
-from open_shrimp.events.base import EventSourceAdapter
+from open_shrimp.events.base import EventSourceAdapter, ReadChannel
 from open_shrimp.events.sink import EventSink
 
 if TYPE_CHECKING:
@@ -40,7 +40,9 @@ def get_active_adapter_of_type(source_type: str) -> EventSourceAdapter | None:
     return manager.get_adapter_of_type(source_type) if manager is not None else None
 
 
-def _build_adapter(source: EventSourceConfig) -> EventSourceAdapter:
+def _build_adapter(
+    source: EventSourceConfig, read_channel: ReadChannel | None = None,
+) -> EventSourceAdapter:
     if source.type == "telegram":
         from open_shrimp.events.telegram_intake import TelegramIntakeAdapter
 
@@ -52,7 +54,7 @@ def _build_adapter(source: EventSourceConfig) -> EventSourceAdapter:
     if source.type == "whatsapp":
         from open_shrimp.events.whatsapp import WhatsAppAdapter
 
-        return WhatsAppAdapter(source)
+        return WhatsAppAdapter(source, read_channel)
     if source.type == "linkedin":
         from open_shrimp.events.linkedin import LinkedInAdapter
 
@@ -69,6 +71,7 @@ class EventManager:
         bot: Bot,
         db: aiosqlite.Connection,
         job_queue: "JobQueue | None" = None,
+        read_channel: ReadChannel | None = None,
     ) -> None:
         # Sources and the events chat are fixed at startup (adapters are
         # started once), but context lookups go through the getter so the
@@ -94,6 +97,7 @@ class EventManager:
             },
         )
         self._sources = events.sources
+        self._read_channel = read_channel
         self._adapters: list[EventSourceAdapter] = []
 
     def get_adapter(self, name: str) -> EventSourceAdapter | None:
@@ -126,7 +130,7 @@ class EventManager:
         # A source that fails to start must not take down the others.
         for source in self._sources:
             try:
-                adapter = _build_adapter(source)
+                adapter = _build_adapter(source, self._read_channel)
                 await adapter.start(self._sink.emit)
             except Exception:
                 logger.exception(

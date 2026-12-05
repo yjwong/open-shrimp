@@ -217,6 +217,13 @@
         },
         "backend": {
           "default": null
+        },
+        "read_sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": []
         }
       },
       "required": [

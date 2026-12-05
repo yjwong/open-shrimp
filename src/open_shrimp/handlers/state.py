@@ -178,10 +178,12 @@ _approval_futures: dict[str, asyncio.Future[bool]] = {}
 STANDARD_APPROVE_PREFIX = "approve:"
 HOST_BASH_APPROVE_PREFIX = "hb_approve:"
 CONFIG_WRITE_APPROVE_PREFIX = "cw_approve:"
+CONVERSATION_READ_APPROVE_PREFIX = "rd_approve:"
 APPROVE_CALLBACK_PREFIXES: tuple[str, ...] = (
     STANDARD_APPROVE_PREFIX,
     HOST_BASH_APPROVE_PREFIX,
     CONFIG_WRITE_APPROVE_PREFIX,
+    CONVERSATION_READ_APPROVE_PREFIX,
 )
 
 # ---------------------------------------------------------------------------

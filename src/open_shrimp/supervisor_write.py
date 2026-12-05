@@ -91,6 +91,7 @@ WITHHELD_FIELDS: dict[str, str] = {
     "mcp": "which MCP servers it loads",
     "container": "its sandbox",
     "backend": "which agent backend it runs on",
+    "read_sources": "which event sources' conversations it may ask to read",
 }
 
 # Long enough for a whole context, short enough to read in one screen: the

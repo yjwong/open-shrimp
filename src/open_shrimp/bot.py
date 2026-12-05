@@ -713,8 +713,18 @@ async def run_bot(
             )
         # Pass a getter into bot_data so the runner and sink see the
         # hot-reloaded config, not the startup snapshot.
+        from functools import partial
+
+        from open_shrimp.android_push import get_push_sender
+        from open_shrimp.conversation_reads import request_read
+
         event_manager = EventManager(
-            lambda: app.bot_data["config"], app.bot, db, app.job_queue
+            lambda: app.bot_data["config"], app.bot, db, app.job_queue,
+            read_channel=partial(
+                request_read,
+                db=db,
+                push_sender=get_push_sender(app.bot_data, config),
+            ),
         )
         await event_manager.start()
     else:

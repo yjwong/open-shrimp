@@ -12,6 +12,7 @@ import place.wong.shrimp.companion.ui.meetings.MeetingDetailScreen
 import place.wong.shrimp.companion.ui.meetings.MeetingsScreen
 import place.wong.shrimp.companion.ui.pairing.PairingScreen
 import place.wong.shrimp.companion.ui.settings.SettingsScreen
+import place.wong.shrimp.companion.ui.whatsapp.ReadAllowlistScreen
 import place.wong.shrimp.companion.ui.whatsapp.WhatsAppChatsScreen
 
 object Routes {
@@ -21,6 +22,7 @@ object Routes {
     const val MEETINGS = "meetings"
     const val MEETING_DETAIL = "meetings/{id}"
     const val WHATSAPP_CHATS = "whatsapp/chats"
+    const val WHATSAPP_READS = "whatsapp/reads"
 
     fun meetingDetail(id: String) = "meetings/$id"
 }
@@ -74,10 +76,14 @@ fun CompanionApp(
                 onBack = { navController.popBackStack() },
                 onOpenPairing = { navController.navigate(Routes.PAIRING) },
                 onOpenWhatsAppChats = { navController.navigate(Routes.WHATSAPP_CHATS) },
+                onOpenReadAllowlist = { navController.navigate(Routes.WHATSAPP_READS) },
             )
         }
         composable(Routes.WHATSAPP_CHATS) {
             WhatsAppChatsScreen(onBack = { navController.popBackStack() })
+        }
+        composable(Routes.WHATSAPP_READS) {
+            ReadAllowlistScreen(onBack = { navController.popBackStack() })
         }
     }
 }

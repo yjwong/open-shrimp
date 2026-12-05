@@ -103,6 +103,17 @@
         </service>
 
         <!--
+          One on-demand conversation read, started from a high-priority FCM
+          message. shortService: the host gives up on a read within two
+          minutes, the type's three-minute budget covers that, and it needs no
+          permission beyond FOREGROUND_SERVICE.
+        -->
+        <service
+            android:name=".ConversationReadService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
+        <!--
           Bound by the system once the user turns it on in Accessibility
           settings; there is no way for the app to start it. The permission
           below is what makes the system the only thing that may bind it.

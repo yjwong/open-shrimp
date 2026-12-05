@@ -164,7 +164,7 @@ private fun open(context: android.content.Context, deepLink: String) {
 }
 
 @Composable
-private fun Centered(content: @Composable ColumnScope.() -> Unit) {
+internal fun Centered(content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
@@ -174,7 +174,7 @@ private fun Centered(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun Busy(step: String) = Centered {
+internal fun Busy(step: String) = Centered {
     CircularProgressIndicator()
     Text(step, style = MaterialTheme.typography.bodyMedium)
     Text(
@@ -185,7 +185,7 @@ private fun Busy(step: String) = Centered {
 }
 
 @Composable
-private fun Failed(message: String, onRetry: () -> Unit) = Centered {
+internal fun Failed(message: String, onRetry: () -> Unit) = Centered {
     Text(message, style = MaterialTheme.typography.bodyMedium)
     OutlinedButton(onClick = onRetry) { Text("Try again") }
 }

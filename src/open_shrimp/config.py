@@ -166,6 +166,10 @@ class ContextConfig:
     # Optional per-context backend override.  ``None`` inherits the top-level
     # ``backend:`` key (which itself defaults to ``claude_sdk``).
     backend: str | None = None
+    # Event source names whose conversations the agent may list and read on
+    # demand.  Empty means the list_conversations / read_conversation tools
+    # are not registered at all.
+    read_sources: list[str] = field(default_factory=list)
 
 
 def effective_backend(ctx: ContextConfig, config: "Config") -> str:
@@ -330,6 +334,7 @@ def _validate_raw(raw: dict) -> None:
                     f"Context '{name}': additional_directories entries must "
                     f"be strings, got: {d!r}"
                 )
+        _validate_read_sources(raw, name, ctx.get("read_sources", []))
         effort = ctx.get("effort")
         if effort is not None and effort not in _VALID_EFFORT_LEVELS:
             raise ValueError(
@@ -617,6 +622,32 @@ def _validate_meetings(raw: dict) -> None:
         )
 
 
+def _validate_read_sources(raw: dict, name: str, read_sources: Any) -> None:
+    """Every ``read_sources`` entry must name a configured event source.
+
+    Whether that source's adapter can actually serve reads is decided when
+    the tools are built, against the running adapter.
+    """
+    if not isinstance(read_sources, list) or not all(
+        isinstance(s, str) for s in read_sources
+    ):
+        raise ValueError(
+            f"Context '{name}': read_sources must be a list of strings"
+        )
+    events = raw.get("events")
+    configured = {
+        source.get("name")
+        for source in (events.get("sources") or [] if isinstance(events, dict) else [])
+        if isinstance(source, dict)
+    }
+    unknown = [s for s in read_sources if s not in configured]
+    if unknown:
+        raise ValueError(
+            f"Context '{name}': read_sources names no configured event "
+            f"source: {', '.join(repr(s) for s in unknown)}"
+        )
+
+
 def _validate_events(raw: dict) -> None:
     """Validate the optional top-level ``events:`` section."""
     events = raw.get("events")
@@ -884,6 +915,7 @@ def _parse(raw: dict) -> Config:
             sandbox=sandbox,
             mcp=mcp_raw,
             backend=ctx.get("backend"),
+            read_sources=list(ctx.get("read_sources", [])),
         )
 
     # Parse optional review config.
@@ -1092,6 +1124,9 @@ def config_to_dict(config: Config) -> dict[str, Any]:
 
         if ctx.backend is not None:
             ctx_dict["backend"] = ctx.backend
+
+        if ctx.read_sources:
+            ctx_dict["read_sources"] = ctx.read_sources
 
         contexts[name] = ctx_dict
 

@@ -126,6 +126,9 @@ export default function ContextEditor({
   const [lockedForChats, setLockedForChats] = useState<string>(
     (existing?.locked_for_chats ?? []).join(", "),
   );
+  const [readSources, setReadSources] = useState<string[]>(
+    existing?.read_sources ?? [],
+  );
   const [sandbox, setSandbox] = useState(existing?.sandbox ?? null);
   const [isDefault, setIsDefault] = useState(
     contextName === config.default_context,
@@ -166,6 +169,7 @@ export default function ContextEditor({
       additional_directories: additionalDirs.filter((d) => d.trim()),
       default_for_chats: parseChatIds(defaultForChats),
       locked_for_chats: parseChatIds(lockedForChats),
+      read_sources: readSources,
       sandbox,
     };
     onSave(name.trim(), ctx, isDefault);
@@ -181,10 +185,13 @@ export default function ContextEditor({
     additionalDirs,
     defaultForChats,
     lockedForChats,
+    readSources,
     sandbox,
     isDefault,
     onSave,
   ]);
+
+  const readSourceOptions = config.read_source_options ?? [];
 
   const canSave =
     name.trim() !== "" &&
@@ -400,6 +407,35 @@ export default function ContextEditor({
             Chat IDs locked to this context (cannot switch)
           </span>
         </div>
+
+        {readSourceOptions.length > 0 && (
+          <div className="form-group">
+            <label className="form-label">Read Conversations</label>
+            {readSourceOptions.map((source) => {
+              const on = readSources.includes(source);
+              return (
+                <div key={source} className="form-toggle-row">
+                  <span className="form-toggle-label">{source}</span>
+                  <button
+                    type="button"
+                    className={`toggle${on ? " on" : ""}`}
+                    onClick={() =>
+                      setReadSources(
+                        on
+                          ? readSources.filter((s) => s !== source)
+                          : [...readSources, source],
+                      )
+                    }
+                  />
+                </div>
+              );
+            })}
+            <span className="form-hint">
+              Lets the agent list chats on your phone and ask to read one.
+              You approve every read.
+            </span>
+          </div>
+        )}
 
         <div className="form-toggle-row">
           <span className="form-toggle-label">Default Context</span>

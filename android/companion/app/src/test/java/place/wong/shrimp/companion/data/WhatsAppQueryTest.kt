@@ -87,6 +87,78 @@ class WhatsAppQueryTest {
     }
 
     @Test
+    fun `an unfloored handover carries no timestamp test`() {
+        // NULL > x is not true, so a timestamp test with nothing to bind would
+        // drop every row whose timestamp is missing.
+        assertTrue(!WhatsAppQuery.recentMessages().contains("timestamp >"))
+        assertEquals(WhatsAppQuery.recentMessages(), WhatsAppQuery.recentMessages(floored = false))
+    }
+
+    @Test
+    fun `a floored read bounds by timestamp, not by message id`() {
+        // after is a time the host was given; ids are not times.
+        val sql = WhatsAppQuery.recentMessages(floored = true)
+        assertTrue(sql.contains("AND m.timestamp > ?"))
+        assertTrue(!sql.contains("m._id >"))
+    }
+
+    @Test
+    fun `a floored read still takes the newest rows past the floor`() {
+        // The floor filters what the tail seek returns; the order and the
+        // limit are unchanged, so the newest limit messages after it come
+        // back and the extra scanned row means more exist after the floor.
+        val sql = WhatsAppQuery.recentMessages(floored = true)
+        assertTrue(sql.contains("ORDER BY m._id DESC"))
+        assertTrue(sql.indexOf("m.timestamp > ?") < sql.indexOf("ORDER BY"))
+        assertTrue(sql.trimEnd().endsWith("LIMIT ?"))
+    }
+
+    @Test
+    fun `a floored read keeps the handover's other filters`() {
+        val sql = WhatsAppQuery.recentMessages(floored = true)
+        assertTrue(sql.contains("m.chat_row_id = ?"))
+        assertTrue(sql.contains("m.message_type IN (${WhatsAppQuery.ACCEPTED_TYPES})"))
+        assertTrue(!sql.contains("from_me = 0"))
+    }
+
+    @Test
+    fun `arguments match the statement they are bound to, in placeholder order`() {
+        val plain = WhatsAppQuery.recentMessagesArgs(chatRowId = 7, after = null, scan = 101)
+        assertEquals(WhatsAppQuery.recentMessages(floored = false).count { it == '?' }, plain.size)
+        assertEquals(listOf("7", "101"), plain.toList())
+
+        val floored = WhatsAppQuery.recentMessagesArgs(chatRowId = 7, after = 1_764_432_000_000, scan = 51)
+        assertEquals(WhatsAppQuery.recentMessages(floored = true).count { it == '?' }, floored.size)
+        assertEquals(listOf("7", "1764432000000", "51"), floored.toList())
+    }
+
+    @Test
+    fun `under a floor, the row past the limit says more exist after it`() {
+        // The scan is limit + 1 rows, all past the floor; HandoverWindow turns
+        // the surplus into truncated without counting the chat.
+        val window = HandoverWindow.of(List(51) { 10 }, limit = 50)
+        assertEquals(50, window.kept)
+        assertTrue(window.truncated)
+        // Fewer rows after the floor than the limit is the whole span, not a window.
+        val whole = HandoverWindow.of(List(12) { 10 }, limit = 50)
+        assertEquals(12, whole.kept)
+        assertTrue(!whole.truncated)
+    }
+
+    @Test
+    fun `the listing and the chat lookup both carry archived, with null read as no`() {
+        assertTrue(WhatsAppQuery.chats(recentFrom = 0).contains("COALESCE(c.archived, 0) AS archived"))
+        assertTrue(WhatsAppQuery.CHAT_BY_JID.contains("COALESCE(c.archived, 0) AS archived"))
+    }
+
+    @Test
+    fun `archived does not narrow the listing`() {
+        // It is reported so the allowlist can decide; the SQL keeps offering
+        // archived chats so the allowlist screen can show them.
+        assertTrue(!WhatsAppQuery.chats(recentFrom = 0).contains("archived = 0"))
+    }
+
+    @Test
     fun `a chat is looked up by bound JID, without the picker's hidden filter`() {
         // hidden decides what may be offered, not what may be chosen.
         assertTrue(WhatsAppQuery.CHAT_BY_JID.contains("cj.raw_string = ?"))

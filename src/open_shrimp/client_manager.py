@@ -590,6 +590,12 @@ async def get_or_create_session(
                 # The form it opens is the approval: the user sees the path
                 # and either saves a value they typed or cancels.
                 allowed_tools.append("mcp__openshrimp__request_secret")
+                # read_conversation posts its own Allow/Deny card on every
+                # call.  Listing it here keeps the generic card from firing
+                # as well, and keeps can_use_tool, where session rules and
+                # the sandbox fast-path live, from ever deciding it.
+                if context.read_sources:
+                    allowed_tools.append("mcp__openshrimp__read_conversation")
         # Auto-approve host_monitor_stop when host escape is enabled: it only
         # kills a process OpenShrimp owns, so it needs no fresh approval (the
         # host_monitor arm already got one).  host_monitor and host_bash are
