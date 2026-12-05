@@ -44,6 +44,7 @@ from open_shrimp.config import ContextConfig, is_sandboxed, sandbox_backend
 from open_shrimp.db import (
     ChatScope,
     get_inbound_event_by_pickup_scope,
+    is_quiet,
 )
 from open_shrimp.hooks import (
     ApprovalCallback,
@@ -74,6 +75,24 @@ from open_shrimp.supervisor import (
 from open_shrimp.tools import OpenShrimpTool, create_openshrimp_tools
 
 logger = logging.getLogger(__name__)
+
+#: Appended to the system prompt of a session in a ``/quiet`` topic.  The
+#: stream shows only the text after the turn's last tool call, so a reply
+#: written for the full transcript ("as you can see above…") would point at
+#: nothing.
+QUIET_MODE_PROMPT = (
+    "This conversation is in quiet mode. The user sees only the text you "
+    "write after your last tool call, delivered as a single Telegram "
+    "message. Your tool calls, their output, and any text you write before "
+    "or between them are hidden behind a Steps button the user rarely "
+    "opens, so never refer to them as if the user saw them.\n\n"
+    "Write that final message the way a capable assistant texts back: lead "
+    "with the outcome, keep it to a few short sentences, and leave out "
+    "headers, bullet-point recaps of what you ran, and closing summaries. "
+    "Include a file path, command, or code snippet only when the user needs "
+    "it to act. If you are blocked or need a decision, say so plainly and "
+    "ask one question."
+)
 
 @dataclass
 class CallbackContext:
@@ -116,6 +135,10 @@ class AgentSession:
     last_completed_message_id: str | None = None
     # Pinned at creation so a config edit mid-turn doesn't shift the policy.
     backend: Backend | None = None
+    # Whether the client was built for a ``/quiet`` topic.  The stream renders
+    # from this rather than re-reading the setting, so it always matches the
+    # system prompt the agent was given.
+    quiet: bool = False
 
 
 _active_sessions: dict[ChatScope, AgentSession] = {}
@@ -795,6 +818,12 @@ async def get_or_create_session(
             "the title again."
         )
 
+    # Read here, where the prompt is built, so the session's ``quiet`` and
+    # its prompt cannot disagree.  ``/quiet`` closes the client to change both.
+    quiet = db is not None and await is_quiet(db, scope)
+    if quiet:
+        system_prompt_parts.append(QUIET_MODE_PROMPT)
+
     # Computer use follows the context's flag, not a screenshots-dir probe —
     # backends that serve screenshots from a live frame have none.
     _computer_use_sandbox = sandbox if (
@@ -1020,6 +1049,7 @@ async def get_or_create_session(
         mcp_proxy=mcp_proxy,
         wrapper_cleanup_paths=wrapper_cleanup_paths,
         backend=backend,
+        quiet=quiet,
     )
 
     # Register this sandbox for host-side credential syncing.  The watcher

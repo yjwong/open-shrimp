@@ -61,6 +61,20 @@ Show or change which agent backend serves this topic, independently of every oth
 
 The two backends keep separate conversation histories, so switching closes the current session and the next message starts a fresh one. Any `/model` override goes with it — model names are backend-specific.
 
+### `/quiet [on|off]`
+
+Show only the agent's final answer in this topic. While it works you see "typing…" instead of tool calls, Bash cards and reasoning, and the answer arrives as one message with a **🔍 Steps** button that opens everything it did in a Mini App. Approval prompts, questions and errors still appear in the chat. The agent is also told to reply in a few short sentences, the way an assistant texts back.
+
+- **No arguments** — toggles quiet mode.
+- **`on`** / **`off`** — sets it explicitly.
+
+```
+/quiet       # toggle
+/quiet off   # show tool calls again
+```
+
+The setting belongs to the topic and survives `/clear` and restarts. Switching closes the session so the new reply style takes effect, and the next message resumes the conversation where it left off. It is refused while a reply is in progress. Steps are kept for 30 days, and the button is missing when the bot has no public URL to open a Mini App from.
+
 ### `/resume [session_id]`
 
 List recent sessions or resume a specific one.

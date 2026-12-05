@@ -34,17 +34,23 @@ BASH_NO_OUTPUT_NOTE = "*No output.*"
 BASH_INTERRUPTED_NOTE = "*Interrupted.*"
 
 
-def truncate_output(text: str) -> tuple[str, bool]:
-    """Cap output at the card limits, keeping the tail — the recent output."""
+def truncate_output(
+    text: str,
+    *,
+    max_lines: int = TOOL_OUTPUT_MAX_LINES,
+    max_chars: int = TOOL_OUTPUT_MAX_CHARS,
+) -> tuple[str, bool]:
+    """Cap output, by default at the card limits, keeping the tail — the
+    recent output."""
     lines = text.splitlines()
     truncated = False
-    if len(lines) > TOOL_OUTPUT_MAX_LINES:
-        lines = lines[-TOOL_OUTPUT_MAX_LINES:]
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
         truncated = True
 
     result = "\n".join(lines)
-    if len(result) > TOOL_OUTPUT_MAX_CHARS:
-        result = result[-TOOL_OUTPUT_MAX_CHARS:]
+    if len(result) > max_chars:
+        result = result[-max_chars:]
         truncated = True
 
     if truncated:

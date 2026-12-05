@@ -584,6 +584,7 @@ class ClaudeSdkBackend:
             chat_id=scope.chat_id,
             message_id=result.sent_message_ids[-1],
             session_id=result.session_id,
+            base_markup=result.final_markup,
         )
 
 

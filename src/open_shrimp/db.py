@@ -11,6 +11,7 @@ Also stores scheduled tasks for the events schedule runner.
 
 import logging
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -242,6 +243,31 @@ CREATE TABLE IF NOT EXISTS once_claims (
 """
 
 
+_CREATE_QUIET_SCOPES_TABLE = """
+CREATE TABLE IF NOT EXISTS quiet_scopes (
+    chat_id INTEGER NOT NULL,
+    message_thread_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat_id, message_thread_id)
+)
+"""
+
+# ``content`` runs to hundreds of kilobytes and spills onto overflow pages,
+# so it goes last and the prune on every insert reads only the index.
+_CREATE_TURN_STEPS_TABLE = """
+CREATE TABLE IF NOT EXISTS turn_steps (
+    id TEXT PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    message_thread_id INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    content TEXT NOT NULL
+)
+"""
+
+_CREATE_TURN_STEPS_INDEX = """
+CREATE INDEX IF NOT EXISTS idx_turn_steps_created_at ON turn_steps (created_at)
+"""
+
+
 async def claim_once(db: aiosqlite.Connection, kind: str, subject: str) -> bool:
     """Claim "``kind`` has happened for ``subject``", True only the first time.
 
@@ -465,6 +491,9 @@ async def init_db(
     await db.execute(_CREATE_INBOUND_EVENTS_TABLE)
     await db.execute(_CREATE_MEETING_JOBS_TABLE)
     await db.execute(_CREATE_ONCE_CLAIMS_TABLE)
+    await db.execute(_CREATE_QUIET_SCOPES_TABLE)
+    await db.execute(_CREATE_TURN_STEPS_TABLE)
+    await db.execute(_CREATE_TURN_STEPS_INDEX)
     await db.commit()
     await _migrate_schema(db)
     # After _migrate_schema: that one rebuilds sessions from the pre-thread
@@ -611,6 +640,77 @@ async def set_pinned_message_id(
         (scope.chat_id, _thread_id_to_db(scope.thread_id), message_id),
     )
     await db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Quiet mode: a topic that shows only the agent's final answer, with the
+# tool calls behind a "Steps" button whose content lives in turn_steps.
+# ---------------------------------------------------------------------------
+
+#: A turn's steps outlive its message's usefulness long before a month is
+#: up, and a busy topic writes one row per turn.
+TURN_STEPS_RETENTION_SECONDS = 30 * 24 * 3600
+
+
+async def is_quiet(db: aiosqlite.Connection, scope: ChatScope) -> bool:
+    """Whether *scope* is in quiet mode."""
+    cursor = await db.execute(
+        "SELECT 1 FROM quiet_scopes WHERE chat_id = ? AND message_thread_id = ?",
+        (scope.chat_id, _thread_id_to_db(scope.thread_id)),
+    )
+    return await cursor.fetchone() is not None
+
+
+async def set_quiet(
+    db: aiosqlite.Connection, scope: ChatScope, quiet: bool
+) -> None:
+    """Turn quiet mode on or off for *scope*."""
+    if quiet:
+        await db.execute(
+            "INSERT OR IGNORE INTO quiet_scopes (chat_id, message_thread_id) "
+            "VALUES (?, ?)",
+            (scope.chat_id, _thread_id_to_db(scope.thread_id)),
+        )
+    else:
+        await db.execute(
+            "DELETE FROM quiet_scopes WHERE chat_id = ? AND message_thread_id = ?",
+            (scope.chat_id, _thread_id_to_db(scope.thread_id)),
+        )
+    await db.commit()
+
+
+async def insert_turn_steps(
+    db: aiosqlite.Connection, scope: ChatScope, content: str
+) -> str:
+    """Store one quiet turn's steps as markdown and return their id.
+
+    Rows past ``TURN_STEPS_RETENTION_SECONDS`` are pruned on the same write,
+    so the table never needs a sweeper of its own.
+    """
+    steps_id = uuid.uuid4().hex[:12]
+    now = int(time.time())
+    await db.execute(
+        "DELETE FROM turn_steps WHERE created_at < ?",
+        (now - TURN_STEPS_RETENTION_SECONDS,),
+    )
+    await db.execute(
+        "INSERT INTO turn_steps "
+        "(id, chat_id, message_thread_id, created_at, content) "
+        "VALUES (?, ?, ?, ?, ?)",
+        (steps_id, scope.chat_id, _thread_id_to_db(scope.thread_id), now, content),
+    )
+    await db.commit()
+    return steps_id
+
+
+async def get_turn_steps(db: aiosqlite.Connection, steps_id: str) -> str | None:
+    """Return a stored turn's steps markdown, or None once pruned."""
+    cursor = await db.execute(
+        "SELECT content FROM turn_steps WHERE id = ? AND created_at >= ?",
+        (steps_id, int(time.time()) - TURN_STEPS_RETENTION_SECONDS),
+    )
+    row = await cursor.fetchone()
+    return row[0] if row else None
 
 
 # ---------------------------------------------------------------------------

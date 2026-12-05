@@ -71,6 +71,15 @@ def rich_code_block(code: str, info: str = "") -> str:
     return f"{fence}{info}\n{body}\n{fence}"
 
 
+def rich_code_span(code: str) -> str:
+    """Wrap one line in a code span that its own backticks cannot close."""
+    ticks = "`" * (_longest_backtick_run(code) + 1)
+    # A span that starts or ends with a backtick needs a space the parser
+    # strips back off, or the delimiter runs merge.
+    pad = " " if code.startswith("`") or code.endswith("`") else ""
+    return f"{ticks}{pad}{code}{pad}{ticks}"
+
+
 def rich_details(summary: str, body: str, *, open: bool = False) -> str:
     """Build a collapsible block from an already-escaped summary and body."""
     tag = "<details open>" if open else "<details>"
@@ -255,11 +264,7 @@ class RichRenderer(mistune.BaseRenderer):
         return f"~~{text}~~"
 
     def codespan(self, code: str) -> str:
-        ticks = "`" * (_longest_backtick_run(code) + 1)
-        # A span that starts or ends with a backtick needs a space the parser
-        # strips back off, or the delimiter runs merge.
-        pad = " " if code.startswith("`") or code.endswith("`") else ""
-        return f"{ticks}{pad}{code}{pad}{ticks}"
+        return rich_code_span(code)
 
     def link(self, text: str, **attrs: Any) -> str:
         url = attrs.get("url", "")

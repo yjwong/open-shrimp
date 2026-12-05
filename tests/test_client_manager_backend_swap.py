@@ -24,6 +24,12 @@ from open_shrimp.db import ChatScope
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.fixture(autouse=True)
+def _not_quiet(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests pass a ``MagicMock`` db, which ``is_quiet`` cannot await."""
+    monkeypatch.setattr(cm, "is_quiet", AsyncMock(return_value=False))
+
+
 @dataclass
 class _FakeCtx:
     """Stand-in for ``ContextConfig`` with the fields ``get_or_create_session``

@@ -172,6 +172,29 @@ async def content_endpoint(request: Request) -> JSONResponse:
     })
 
 
+async def steps_endpoint(request: Request) -> JSONResponse:
+    """GET /api/preview/steps/{steps_id} — a quiet turn's steps by ID.
+
+    Read-only: the page quotes tool output, which may carry untrusted text
+    (a fetched web page, an inbound event), so the Mini App offers no review
+    that would route a quoted block back into an agent prompt.
+    """
+    try:
+        await _authenticate(request)
+    except AuthError as e:
+        return JSONResponse({"error": e.message}, status_code=e.status_code)
+
+    from open_shrimp.db import get_turn_steps
+
+    content = await get_turn_steps(
+        request.app.state.db, request.path_params.get("steps_id", ""),
+    )
+    if content is None:
+        return JSONResponse({"error": "steps not found or expired"}, status_code=404)
+
+    return JSONResponse({"filename": "Steps", "content": content})
+
+
 _IMAGE_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico", ".avif",
 }
@@ -554,6 +577,7 @@ def create_preview_routes() -> list[Route | Mount]:
     routes: list[Route | Mount] = [
         Route("/api/preview/read", read_endpoint, methods=["GET"]),
         Route("/api/preview/content/{content_id}", content_endpoint, methods=["GET"]),
+        Route("/api/preview/steps/{steps_id}", steps_endpoint, methods=["GET"]),
         Route("/api/preview/image", image_endpoint, methods=["GET"]),
         Route("/api/preview/pdf", pdf_endpoint, methods=["GET"]),
         Route("/api/preview/submit-review", submit_review_endpoint, methods=["POST"]),

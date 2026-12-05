@@ -117,6 +117,9 @@ function AppInner() {
   const params = new URLSearchParams(window.location.search);
   const filePath = params.get("path");
   const contentId = params.get("content_id");
+  // A quiet turn's steps quote tool output, so they open read-only: no
+  // review whose quoted blocks would travel back into an agent prompt.
+  const stepsId = params.get("steps_id");
   const chatId = Number(params.get("chat_id"));
   const threadIdParam = params.get("thread_id");
   const threadId = threadIdParam ? Number(threadIdParam) : null;
@@ -126,12 +129,14 @@ function AppInner() {
     injectStyles();
 
     let url: string;
-    if (contentId) {
+    if (stepsId) {
+      url = `/api/preview/steps/${encodeURIComponent(stepsId)}`;
+    } else if (contentId) {
       url = `/api/preview/content/${encodeURIComponent(contentId)}`;
     } else if (filePath) {
       url = `/api/preview/read?path=${encodeURIComponent(filePath)}`;
     } else {
-      setError("No path or content_id provided.");
+      setError("No path, content_id or steps_id provided.");
       return;
     }
 
@@ -196,6 +201,7 @@ function AppInner() {
       <ReviewToolbar
         onSubmit={() => setShowSubmitDialog(true)}
         copyContent={!reviewMode ? data.content : undefined}
+        readOnly={stepsId !== null}
       />
       {showSubmitDialog && (
         <SubmitDialog

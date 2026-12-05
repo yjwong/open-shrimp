@@ -58,6 +58,7 @@ from open_shrimp.handlers.commands import (
     mcp_handler,
     model_handler,
     pair_handler,
+    quiet_handler,
     restart_handler,
     fork_handler,
     share_handler,
@@ -391,6 +392,7 @@ def build_application(
     app.add_handler(CommandHandler("model", model_handler))
     app.add_handler(CommandHandler("backend", backend_handler))
     app.add_handler(CommandHandler("effort", effort_handler))
+    app.add_handler(CommandHandler("quiet", quiet_handler))
     app.add_handler(CommandHandler("add_dir", add_dir_handler))
     app.add_handler(CommandHandler("review", review_handler))
     app.add_handler(CommandHandler("schedule", schedule_handler))
@@ -573,6 +575,7 @@ async def run_bot(
         BotCommand("review", "Review and stage git changes"),
         BotCommand("schedule", "List scheduled tasks"),
         BotCommand("tasks", "List or stop background tasks"),
+        BotCommand("quiet", "Show only final answers in this topic"),
         BotCommand("upload", "Upload a file over 20 MB"),
         BotCommand("vnc", "View computer-use desktop"),
         BotCommand("security_key", "Start security-key forwarding"),

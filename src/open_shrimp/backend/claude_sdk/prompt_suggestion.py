@@ -157,16 +157,20 @@ def register_handler_for_turn(
     chat_id: int,
     message_id: int,
     session_id: str,
+    base_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
     """Arrange for the next ``prompt_suggestion`` frame to add an inline button.
 
     The CLI emits a ``prompt_suggestion`` frame asynchronously after the
     result frame.  When it arrives, :func:`_patched_read` pops the
     registered handler and runs it; the handler edits ``message_id``
-    (the last message of the just-finished turn) to add a single inline
-    button labelled with the suggestion.  Tapping the button dispatches
-    the suggestion text as the user's next message.
+    (the last message of the just-finished turn) to add a row with one
+    inline button labelled with the suggestion, below any rows in
+    *base_markup* — the keyboard the message already carries, which an
+    edit would otherwise replace.  Tapping the button dispatches the
+    suggestion text as the user's next message.
     """
+    base_rows = list(base_markup.inline_keyboard) if base_markup else []
 
     async def handler(suggestion: str) -> None:
         suggestion = suggestion.strip()
@@ -187,7 +191,7 @@ def register_handler_for_turn(
             await bot.edit_message_reply_markup(
                 chat_id=chat_id,
                 message_id=message_id,
-                reply_markup=InlineKeyboardMarkup([[button]]),
+                reply_markup=InlineKeyboardMarkup([*base_rows, [button]]),
             )
         except BadRequest as e:
             # Common: "message is not modified" if a previous edit

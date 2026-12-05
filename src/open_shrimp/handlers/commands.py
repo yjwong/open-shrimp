@@ -1101,6 +1101,67 @@ async def effort_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         f"Use `/effort reset` to revert.")
 
 
+# ── /quiet ──
+
+
+async def quiet_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle /quiet: toggle quiet mode for this topic.
+
+    Usage:
+        /quiet          -- toggle
+        /quiet on|off   -- set explicitly
+
+    A quiet topic posts only the agent's final answer, with its tool calls
+    behind a Steps button.  The setting is stored per topic and survives
+    /clear and restarts.
+    """
+    from open_shrimp.db import is_quiet, set_quiet
+
+    config: Config = context.bot_data["config"]
+    db: aiosqlite.Connection = context.bot_data["db"]
+    message = update.effective_message
+    if not message or not _is_authorized(update.effective_user and update.effective_user.id, config):
+        return
+
+    scope = chat_scope_from_message(message)
+    current = await is_quiet(db, scope)
+    args = message.text.split() if message.text else []
+    if len(args) < 2:
+        target = not current
+    elif args[1].lower() in ("on", "off"):
+        target = args[1].lower() == "on"
+    else:
+        await reply_rich(message, "Usage: `/quiet`, `/quiet on` or `/quiet off`")
+        return
+
+    if target == current:
+        await reply_rich(message, f"Quiet mode is already {'on' if current else 'off'}.")
+        return
+
+    # The tone instructions are part of the system prompt, which only a new
+    # client picks up, and closing the client mid-turn would kill the turn.
+    session = get_session(scope)
+    if session is not None and session.in_turn:
+        await reply_rich(
+            message,
+            "Wait for the current reply to finish, or `/cancel` it, "
+            "then send `/quiet` again.",
+        )
+        return
+
+    await set_quiet(db, scope, target)
+    await close_session(scope)
+    if target:
+        text = (
+            "Quiet mode on. You'll get only the final answer; tap "
+            "**🔍 Steps** under it to see what the agent did. Approval "
+            "prompts and errors still show."
+        )
+    else:
+        text = "Quiet mode off. Tool calls show in the chat again."
+    await reply_rich(message, text)
+
+
 # ── /add_dir ──
 
 

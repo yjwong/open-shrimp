@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
 import aiosqlite
-from telegram import Bot, Update
+from telegram import Bot, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError, TimedOut
 from telegram.ext import ContextTypes
 
@@ -47,6 +48,7 @@ from open_shrimp.db import (
     get_active_context,
     get_pinned_message_id,
     get_session_id,
+    insert_turn_steps,
     set_session_id,
 )
 from open_shrimp.handlers.approval import (
@@ -101,6 +103,8 @@ from open_shrimp.handlers.utils import (
     reply_no_context,
     send_no_context,
 )
+from open_shrimp.mini_app import make_web_app_button
+from open_shrimp.quiet_transcript import QuietTranscript
 from open_shrimp.stream import (
     _DraftState,
     finalize_and_reset,
@@ -108,6 +112,43 @@ from open_shrimp.stream import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _steps_publisher(
+    db: aiosqlite.Connection,
+    scope: ChatScope,
+    *,
+    base_url: str | None,
+    user_id: int,
+    bot_token: str,
+    is_private_chat: bool,
+) -> Callable[[str], Awaitable[InlineKeyboardMarkup | None]] | None:
+    """Build the ``publish_steps`` hook for a quiet scope's stream.
+
+    ``None`` when Telegram could not open a Mini App: with no button to
+    reach them, the steps are not worth storing.
+    """
+    if base_url is None:
+        return None
+
+    async def publish(steps: str) -> InlineKeyboardMarkup | None:
+        try:
+            steps_id = await insert_turn_steps(db, scope, steps)
+        except Exception:
+            logger.exception("Failed to store the steps for scope %s", scope)
+            return None
+        button = make_web_app_button(
+            "🔍 Steps",
+            base_url,
+            f"/preview/?steps_id={steps_id}",
+            chat_id=scope.chat_id,
+            user_id=user_id,
+            bot_token=bot_token,
+            is_private_chat=is_private_chat,
+        )
+        return InlineKeyboardMarkup([[button]]) if button else None
+
+    return publish
 
 
 def _permission_text(tool_name: str, tool_input: dict[str, Any]) -> str:
@@ -1137,6 +1178,9 @@ async def _start_agent_task(
             async def notify_edit(
                 tool_name: str, tool_input: dict[str, Any]
             ) -> None:
+                # The diff is in the call's input, which the Steps view shows.
+                if draft_state.transcript is not None:
+                    return
                 await finalize_and_reset(context.bot, draft_state)
                 await _send_auto_approved_diff(
                     context.bot, scope.chat_id, tool_name, tool_input,
@@ -1302,6 +1346,7 @@ async def _start_agent_task(
                 push_sender=get_push_sender(context.bot_data, config),
                 backend=context.bot_data.get("backend"),
             )
+            draft_state.transcript = QuietTranscript() if session.quiet else None
 
             # Copy attachments into sandbox (if applicable) and build prompt.
             if attachment_paths:
@@ -1370,6 +1415,17 @@ async def _start_agent_task(
                     # Base for background-task "View output" buttons — None
                     # when there is no Mini App to open, so no button is drawn.
                     terminal_url: str | None = mini_app_base(config)
+                    publish_steps = (
+                        _steps_publisher(
+                            db, scope,
+                            base_url=terminal_url,
+                            user_id=user_id,
+                            bot_token=config.telegram.token,
+                            is_private_chat=is_private_chat,
+                        )
+                        if draft_state.transcript is not None
+                        else None
+                    )
 
                     from open_shrimp.client_manager import resolve_backend
 
@@ -1390,6 +1446,7 @@ async def _start_agent_task(
                         policy=_active_backend.policy,
                         copy=_active_backend.copy(),
                         checklist_reader=checklist_reader,
+                        publish_steps=publish_steps,
                     )
 
                     if result.session_id:
@@ -1483,6 +1540,10 @@ async def _start_agent_task(
                     if new_session is None:
                         raise
                     session = new_session
+                    if session.quiet != (draft_state.transcript is not None):
+                        draft_state.transcript = (
+                            QuietTranscript() if session.quiet else None
+                        )
                     _injectable_sessions[scope] = session
                     try:
                         await send_rich(

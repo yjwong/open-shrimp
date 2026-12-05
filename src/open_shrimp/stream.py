@@ -12,6 +12,7 @@ reaches Telegram, and rich markup this module built, which must not be.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import random
 import re
@@ -43,6 +44,7 @@ from open_shrimp.backend.types import (
     UserMessage,
 )
 from telegram import Bot, InlineKeyboardMarkup
+from telegram.constants import ChatAction
 from telegram.error import BadRequest
 
 from open_shrimp.agent import AgentEvent
@@ -56,6 +58,7 @@ from open_shrimp.markdown import (
     split_message,
 )
 from open_shrimp.mini_app import make_web_app_button
+from open_shrimp.quiet_transcript import QuietTranscript
 from open_shrimp.rich_message import (
     DRAFT_TTL_SECONDS,
     draft_budget_spent,
@@ -103,6 +106,10 @@ TASK_CARD_EDIT_INTERVAL_SECONDS = 3.0
 #: deferral to a single tick, so half the TTL lands with seconds to spare.
 DRAFT_KEEPALIVE_SECONDS = DRAFT_TTL_SECONDS / 2
 
+#: Telegram clears a chat action after five seconds or at the next message
+#: from the bot, whichever comes first.
+TYPING_INTERVAL_SECONDS = 4.0
+
 
 @dataclass
 class StreamResult:
@@ -130,6 +137,10 @@ class StreamResult:
     #: ``None`` if no assistant message arrived (e.g. cancelled before
     #: first reply); otherwise the in-stream count.
     assistant_turn_count: int | None = None
+    #: The keyboard sent on the turn's last message (quiet mode's Steps
+    #: button), so a per-turn affordance added later (``Backend.on_turn_end``)
+    #: extends it instead of replacing it.
+    final_markup: InlineKeyboardMarkup | None = None
 
 
 @dataclass
@@ -237,6 +248,10 @@ class _DraftState:
     user_id: int = 0
     is_private_chat: bool = True
     bot_token: str = ""
+    # Set in quiet mode (``/quiet``): no drafts, tool rows or cards reach the
+    # chat.  What they would have shown goes here, and the turn posts only
+    # its answer.
+    transcript: QuietTranscript | None = None
 
     @property
     def _thread_kwargs(self) -> dict[str, Any]:
@@ -496,6 +511,7 @@ async def _send_live_edit(bot: Bot, state: _DraftState) -> None:
 
 async def _finalize_message(
     bot: Bot, state: _DraftState, *, silent: bool = True,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> list[int]:
     """Finalize the draft by sending the full message.
 
@@ -506,6 +522,9 @@ async def _finalize_message(
     Args:
         silent: If True, send with ``disable_notification=True`` so the
             user's device doesn't buzz for intermediate messages.
+        reply_markup: Keyboard for the last chunk.  Not applied to a
+            live-edit message, which only a group chat's drafts fallback
+            leaves behind and a quiet turn never creates.
 
     Returns list of sent message IDs.
     """
@@ -543,10 +562,12 @@ async def _finalize_message(
             state.live_edit_last_text = ""
             continue
 
+        markup = reply_markup if i == len(chunks) - 1 else None
         try:
             msg = await send_rich(
                 bot, state.chat_id, chunk,
                 thread_id=state.thread_id,
+                reply_markup=markup,
                 disable_notification=silent,
             )
             message_ids.append(msg.message_id)
@@ -558,6 +579,7 @@ async def _finalize_message(
                 msg = await bot.send_message(
                     chat_id=state.chat_id,
                     text=chunk,
+                    reply_markup=markup,
                     **state._thread_kwargs,
                     **({"disable_notification": True} if silent else {}),
                 )
@@ -768,10 +790,18 @@ async def finalize_and_reset(
     Call this before sending an out-of-band message (e.g. tool approval
     keyboard) to ensure correct message ordering in Telegram.
 
+    In quiet mode nothing is sent: the buffer holds narration the chat never
+    shows, so it moves to the Steps view and the approval card or error that
+    prompted the call stands alone.
+
     Args:
         silent: If True, send the finalized message silently (no notification).
     """
     async with state.finalize_lock:
+        if state.transcript is not None:
+            state.transcript.stash(state.buffer)
+            state.begin_new_message()
+            return
         _drop_open_bash_cards(state)
         if state.has_content:
             msg_ids = await _finalize_message(bot, state, silent=silent)
@@ -857,6 +887,8 @@ async def stream_response(
     policy: "BackendPolicy | None" = None,
     copy: "BackendCopy | None" = None,
     checklist_reader: "ChecklistReader | None" = None,
+    publish_steps: Callable[[str], Awaitable[InlineKeyboardMarkup | None]]
+    | None = None,
 ) -> StreamResult:
     """Stream backend events to Telegram as draft messages.
 
@@ -880,6 +912,9 @@ async def stream_response(
             ``Backend.checklist_reader``. When set, checklist-tool results
             (``policy.is_checklist_tool``) trigger a re-read that fires
             ``on_todo_update`` with the current list.
+        publish_steps: Quiet mode only.  Stores a turn's steps markdown and
+            returns the keyboard that opens them, which rides on the turn's
+            answer; ``None`` when there is nowhere to open them.
 
     Returns:
         StreamResult with session_id, usage, cost, and timing info.
@@ -938,10 +973,43 @@ async def stream_response(
             if state.dirty or _draft_is_stale(state):
                 await _send_draft(bot, state)
 
+    # Set at the turn's first event.  The handler calls this function again
+    # as soon as a turn ends, and the next one may be hours away; typing
+    # through that wait would announce a reply that is not coming.
+    turn_started = asyncio.Event()
+
+    async def keep_typing() -> None:
+        """Hold the "typing…" indicator up for the whole of a quiet turn.
+
+        Paused while an approval card waits on a tap: the agent is waiting
+        on the user then, not the other way round.
+        """
+        from open_shrimp.handlers.state import has_pending_approval
+
+        await turn_started.wait()
+        while True:
+            if scope is not None and has_pending_approval(scope):
+                await asyncio.sleep(TYPING_INTERVAL_SECONDS)
+                continue
+            try:
+                await bot.send_chat_action(
+                    chat_id=state.chat_id,
+                    action=ChatAction.TYPING,
+                    **state._thread_kwargs,
+                )
+            except Exception as e:
+                if _is_thread_not_found(e):
+                    return
+                logger.debug("Typing indicator failed for chat %d: %s", state.chat_id, e)
+            await asyncio.sleep(TYPING_INTERVAL_SECONDS)
+
     try:
-        draft_task = asyncio.create_task(periodic_flush())
+        draft_task = asyncio.create_task(
+            keep_typing() if state.transcript is not None else periodic_flush()
+        )
 
         async for event in events:
+            turn_started.set()
             # Capture session_id from any event that carries one, as early
             # as possible — it's needed mid-turn (checklist store reads)
             # and must survive a cancel before the ResultMessage arrives.
@@ -1011,39 +1079,16 @@ async def stream_response(
                         # last word: "…independently.I'll gather the manifest".
                         state.thinking_open = False
 
-                        # Add tool invocation as an inline notification,
-                        # but suppress tools whose output is shown directly.
-                        # A bash-like owns a card of its own a few lines
-                        # down, which says everything the row would.
-                        if not (
-                            p.suppress_notification(block.name)
-                            or p.is_bash_like(block.name)
-                        ):
-                            add_tool_notification(
-                                state,
-                                tool_use_id=block.id,
-                                tool_name=block.name,
-                                tool_input=block.input,
-                                auto=block.name in auto_set,
-                                cwd=cwd,
-                                policy=p,
+                        if state.transcript is not None:
+                            # What the agent said before acting is narration;
+                            # the answer is whatever it says after its last
+                            # tool call.
+                            await finalize_and_reset(bot, state)
+                            state.transcript.tool_call(
+                                block.id, block.name, block.input, p, cwd,
                             )
-
-                        # Bash-likes get a card instead of a row, opened now so
-                        # a long-running command is visible while it runs and
-                        # collapsed in place when the result arrives.  A host
-                        # escape waits on an approval card that already shows
-                        # the command, so its card waits for the result.
-                        if p.is_host_bash(block.name):
-                            icon, label = p.host_bash_render()
-                            _open_bash_card(
-                                state, block.id, block.input,
-                                icon=icon,
-                                label=label,
-                                post=False,
-                            )
-                        elif p.is_bash_like(block.name):
-                            _open_bash_card(state, block.id, block.input)
+                        else:
+                            _show_tool_call(state, block, p, auto_set, cwd)
 
                         # Checklist update: when the tool input carries the
                         # full list, push it to the pinned message directly.
@@ -1072,7 +1117,14 @@ async def stream_response(
                             if not tool_info:
                                 continue
                             name = tool_info[0]
-                            if p.is_host_bash(name):
+                            if state.transcript is not None:
+                                state.transcript.tool_result(
+                                    block.tool_use_id,
+                                    _extract_bash_output_text(block.content),
+                                    is_error=bool(block.is_error),
+                                    suppress_body=p.suppress_result_body(name),
+                                )
+                            elif p.is_host_bash(name):
                                 icon, label = p.host_bash_render()
                                 _close_bash_card(
                                     state, block.tool_use_id,
@@ -1118,13 +1170,14 @@ async def stream_response(
                     # text, so a buffer under the ceiling in raw form can
                     # still overflow — the final split catches that.
                     # Reasoning is excluded: it never reaches the message
-                    # this overflow-split is protecting.
-                    raw_length = sum(
+                    # this overflow-split is protecting.  A quiet turn has no
+                    # draft to protect, and the text may yet prove to be
+                    # narration, so its final send does all the splitting.
+                    if state.transcript is None and sum(
                         len(b.text)
                         for b in state.buffer
                         if not b.thinking
-                    )
-                    if raw_length > RICH_MAX_LENGTH:
+                    ) > RICH_MAX_LENGTH:
                         await _finalize_current(bot, state)
 
             elif isinstance(event, ThinkingDeltaEvent):
@@ -1173,6 +1226,9 @@ async def stream_response(
                         )
                     if event.tool_use_id and p.is_subagent_task(event.task_type):
                         state.bg_task_tool_use_ids.add(event.tool_use_id)
+                    if state.transcript is not None:
+                        state.transcript.task_started(event.description)
+                        continue
                     # Send Telegram notification.
                     await finalize_and_reset(bot, state)
                     try:
@@ -1269,6 +1325,11 @@ async def stream_response(
                     elapsed = (
                         time.monotonic() - tracked.started_at if tracked else None
                     )
+                    if state.transcript is not None:
+                        state.transcript.task_finished(
+                            event.status, description, event.summary,
+                        )
+                        continue
                     await finalize_and_reset(bot, state)
                     try:
                         card = task_report_card(
@@ -1367,10 +1428,28 @@ async def stream_response(
             if state.pending_bash_cards:
                 _clear_pending_bash_cards(state)
 
+            final_markup: InlineKeyboardMarkup | None = None
+            if state.transcript is not None:
+                answer = state.transcript.settle(
+                    state.buffer, had_error=result.last_turn_had_error,
+                )
+                state.clear_buffer()
+                if answer:
+                    state.buffer.append(_Block(rich=False, text=answer))
+                steps = state.transcript.take()
+                # A turn that sends nothing has no message to hang the
+                # button on, so its steps are not stored either.
+                if steps and answer and publish_steps is not None:
+                    final_markup = await publish_steps(steps)
+
             # Final send of any remaining text — notify since the task is
             # done.
             if state.has_content:
-                msg_ids = await _finalize_message(bot, state, silent=False)
+                msg_ids = await _finalize_message(
+                    bot, state, silent=False, reply_markup=final_markup,
+                )
+                if msg_ids:
+                    result.final_markup = final_markup
                 state.sent_message_ids.extend(msg_ids)
 
             # Snapshot the message ids this turn produced for the per-turn
@@ -1428,6 +1507,46 @@ async def _finalize_current(bot: Bot, state: _DraftState) -> None:
         state.begin_new_message()
         state.buffer.append(_Block(rich=True, text=chunks[-1]))
         state.dirty = True
+
+
+def _show_tool_call(
+    state: _DraftState,
+    block: ToolUseBlock,
+    policy: "BackendPolicy",
+    auto_set: set[str],
+    cwd: str | None,
+) -> None:
+    """Put a tool call in the draft as a row, or as a card for a bash-like."""
+    # Suppress tools whose output is shown directly.  A bash-like owns a
+    # card, which says everything the row would.
+    if not (
+        policy.suppress_notification(block.name)
+        or policy.is_bash_like(block.name)
+    ):
+        add_tool_notification(
+            state,
+            tool_use_id=block.id,
+            tool_name=block.name,
+            tool_input=block.input,
+            auto=block.name in auto_set,
+            cwd=cwd,
+            policy=policy,
+        )
+
+    # Bash-likes get a card opened now so a long-running command is visible
+    # while it runs and collapsed in place when the result arrives.  A host
+    # escape waits on an approval card that already shows the command, so
+    # its card waits for the result.
+    if policy.is_host_bash(block.name):
+        icon, label = policy.host_bash_render()
+        _open_bash_card(
+            state, block.id, block.input,
+            icon=icon,
+            label=label,
+            post=False,
+        )
+    elif policy.is_bash_like(block.name):
+        _open_bash_card(state, block.id, block.input)
 
 
 def add_tool_notification(
