@@ -47,6 +47,7 @@ from telegram import Bot, InlineKeyboardMarkup
 from telegram.constants import ChatAction
 from telegram.error import BadRequest
 
+from open_shrimp.acknowledgement import is_acknowledged
 from open_shrimp.agent import AgentEvent
 from open_shrimp.db import ChatScope
 from open_shrimp.markdown import (
@@ -979,16 +980,19 @@ async def stream_response(
     turn_started = asyncio.Event()
 
     async def keep_typing() -> None:
-        """Hold the "typing…" indicator up for the whole of a quiet turn.
+        """Hold the "typing…" indicator up for a quiet turn with no 👀.
 
-        Paused while an approval card waits on a tap: the agent is waiting
-        on the user then, not the other way round.
+        A turn whose message carries the reaction needs no other sign of
+        life.  Paused while an approval card waits on a tap: the agent is
+        waiting on the user then, not the other way round.
         """
         from open_shrimp.handlers.state import has_pending_approval
 
         await turn_started.wait()
         while True:
-            if scope is not None and has_pending_approval(scope):
+            if scope is not None and (
+                is_acknowledged(scope) or has_pending_approval(scope)
+            ):
                 await asyncio.sleep(TYPING_INTERVAL_SECONDS)
                 continue
             try:

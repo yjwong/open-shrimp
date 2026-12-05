@@ -14,6 +14,7 @@ from telegram import Bot, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError, TimedOut
 from telegram.ext import ContextTypes
 
+from open_shrimp.acknowledgement import acknowledge, clear_acknowledgements
 from open_shrimp.agent import (
     FileAttachment,
     build_prompt_with_attachments,
@@ -49,6 +50,7 @@ from open_shrimp.db import (
     get_pinned_message_id,
     get_session_id,
     insert_turn_steps,
+    is_quiet,
     set_session_id,
 )
 from open_shrimp.handlers.approval import (
@@ -580,6 +582,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             prompt, [], scope, config, db, context,
             user_id=update.effective_user.id,
             is_private_chat=update.effective_chat.type == "private" if update.effective_chat else True,
+            message_id=message.message_id,
         )
         return
 
@@ -641,6 +644,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         prompt, attachments, scope, config, db, context,
         user_id=update.effective_user.id if update.effective_user else 0,
         is_private_chat=update.effective_chat.type == "private" if update.effective_chat else True,
+        message_id=message.message_id,
     )
 
 
@@ -772,6 +776,7 @@ async def _handle_media_group_message(
             prompt, attachments, scope, config, db, context,
             user_id=update.effective_user.id if update.effective_user else 0,
             is_private_chat=update.effective_chat.type == "private" if update.effective_chat else True,
+            message_id=messages[0].message_id,
         )
 
     _media_group_tasks[group_id] = asyncio.create_task(_process_group())
@@ -850,6 +855,7 @@ async def _dispatch_to_agent(
     placeholder: str | None = None,
     user_id: int = 0,
     is_private_chat: bool = True,
+    message_id: int | None = None,
 ) -> None:
     """Dispatch a message to the agent.
 
@@ -863,7 +869,13 @@ async def _dispatch_to_agent(
     If *placeholder* is given and a new task must be started (cold
     start), a short feedback message is sent to the chat immediately
     so the user doesn't see silence while the session initialises.
+
+    *message_id* is the user's message behind the prompt.  A quiet scope
+    reacts 👀 to it before anything else, as the only sign it was taken in.
     """
+    if message_id is not None and await is_quiet(db, scope):
+        await acknowledge(context.bot, scope, message_id)
+
     # Serialise per scope so two messages arriving together cannot both
     # slip through the "no task running" check before either has set
     # _running_tasks[scope].
@@ -1448,6 +1460,7 @@ async def _start_agent_task(
                         checklist_reader=checklist_reader,
                         publish_steps=publish_steps,
                     )
+                    await clear_acknowledgements(context.bot, scope)
 
                     if result.session_id:
                         await set_session_id(
@@ -1644,6 +1657,8 @@ async def _start_agent_task(
             _injectable_sessions.pop(scope, None)
             _setup_queues.pop(scope, None)
             _scope_todos.pop(scope, None)
+            # A cancelled or failed turn posts no answer to clear them.
+            await clear_acknowledgements(context.bot, scope)
             if draft_state.session_id:
                 try:
                     await set_session_id(

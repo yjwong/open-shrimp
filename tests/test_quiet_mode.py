@@ -13,6 +13,12 @@ from typing import Any
 import pytest
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from open_shrimp import acknowledgement
+from open_shrimp.acknowledgement import (
+    acknowledge,
+    clear_acknowledgements,
+    is_acknowledged,
+)
 from open_shrimp.backend.claude_sdk.policy import ClaudeSdkPolicy
 from open_shrimp.backend.types import (
     AssistantMessage,
@@ -244,3 +250,51 @@ async def test_quiet_setting_and_steps_round_trip(tmp_path: Path) -> None:
         assert await get_turn_steps(db, "missing") is None
     finally:
         await db.close()
+
+
+class _ReactionBot:
+    """Records ``set_message_reaction`` calls; refuses when told to."""
+
+    def __init__(self, *, refuse: bool = False) -> None:
+        self.reactions: list[tuple[int, Any]] = []
+        self.refuse = refuse
+
+    async def set_message_reaction(
+        self, *, chat_id: int, message_id: int, reaction: Any,
+    ) -> None:
+        if self.refuse:
+            raise RuntimeError("REACTION_INVALID")
+        self.reactions.append((message_id, reaction))
+
+
+@pytest.fixture(autouse=False)
+def clean_acknowledgements() -> Any:
+    acknowledgement._acknowledged.clear()
+    yield
+    acknowledgement._acknowledged.clear()
+
+
+@pytest.mark.asyncio
+async def test_acknowledged_messages_are_cleared_together(
+    clean_acknowledgements: Any,
+) -> None:
+    bot = _ReactionBot()
+    scope = ChatScope(chat_id=1, thread_id=7)
+    await acknowledge(bot, scope, 10)
+    await acknowledge(bot, scope, 11)
+    assert is_acknowledged(scope)
+
+    await clear_acknowledgements(bot, scope)
+
+    assert bot.reactions == [(10, "👀"), (11, "👀"), (10, None), (11, None)]
+    assert not is_acknowledged(scope)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_reaction_leaves_the_turn_to_typing(
+    clean_acknowledgements: Any,
+) -> None:
+    """A group that disallows 👀 records nothing, so "typing…" stays on."""
+    scope = ChatScope(chat_id=1, thread_id=7)
+    await acknowledge(_ReactionBot(refuse=True), scope, 10)
+    assert not is_acknowledged(scope)

@@ -63,7 +63,7 @@ The two backends keep separate conversation histories, so switching closes the c
 
 ### `/quiet [on|off]`
 
-Show only the agent's final answer in this topic. While it works you see "typing…" instead of tool calls, Bash cards and reasoning, and the answer arrives as one message with a **🔍 Steps** button that opens everything it did in a Mini App. Approval prompts, questions and errors still appear in the chat. The agent is also told to reply in a few short sentences, the way an assistant texts back.
+Show only the agent's final answer in this topic. Tool calls, Bash cards and reasoning stay out of the chat. Instead, your message gets a 👀 reaction when the bot takes it in, and the reaction comes off when the answer arrives as one message. A **🔍 Steps** button under the answer opens everything the agent did in a Mini App. Approval prompts, questions and errors still appear in the chat. The agent is also told to reply in a few short sentences, the way an assistant texts back.
 
 - **No arguments** — toggles quiet mode.
 - **`on`** / **`off`** — sets it explicitly.
@@ -73,7 +73,7 @@ Show only the agent's final answer in this topic. While it works you see "typing
 /quiet off   # show tool calls again
 ```
 
-The setting belongs to the topic and survives `/clear` and restarts. Switching closes the session so the new reply style takes effect, and the next message resumes the conversation where it left off. It is refused while a reply is in progress. Steps are kept for 30 days, and the button is missing when the bot has no public URL to open a Mini App from.
+The setting belongs to the topic and survives `/clear` and restarts. Switching closes the session so the new reply style takes effect, and the next message resumes the conversation where it left off. It is refused while a reply is in progress. In a group that does not allow the 👀 reaction, and for scheduled tasks, which have no message to react to, the topic shows "typing…" instead. Steps are kept for 30 days, and the button is missing when the bot has no public URL to open a Mini App from.
 
 ### `/resume [session_id]`
 

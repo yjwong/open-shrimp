@@ -165,6 +165,7 @@ async def test_message_handler_wires_reference_into_dispatch(
         video_note=None,
         media_group_id=None,
         reply_to_message=reply,
+        message_id=900,
         chat_id=CHAT_ID,
         message_thread_id=None,
         entities=None,

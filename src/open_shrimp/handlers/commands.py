@@ -1153,9 +1153,9 @@ async def quiet_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await close_session(scope)
     if target:
         text = (
-            "Quiet mode on. You'll get only the final answer; tap "
-            "**🔍 Steps** under it to see what the agent did. Approval "
-            "prompts and errors still show."
+            "Quiet mode on. I'll react 👀 when I have your message and "
+            "send only the final answer; tap **🔍 Steps** under it to see "
+            "what the agent did. Approval prompts and errors still show."
         )
     else:
         text = "Quiet mode off. Tool calls show in the chat again."
