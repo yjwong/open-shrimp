@@ -32,14 +32,19 @@ _TOKEN_TTL = 3600  # 1 hour, matches initData expiry
 
 
 def generate_auth_token(
-    user_id: int, chat_id: int, bot_token: str, ttl: int = _TOKEN_TTL
+    user_id: int, chat_id: int, app: str, bot_token: str, ttl: int = _TOKEN_TTL
 ) -> str:
-    """Generate a short-lived HMAC-SHA256 auth token.
+    """Generate a short-lived HMAC-SHA256 auth token for one Mini App.
 
-    Format: ``user_id:chat_id:expiry_ts:hmac_hex``
+    Format: ``user_id:chat_id:app:expiry_ts:hmac_hex``
+
+    The token rides in the URL of a group-chat button, so every member who
+    taps it holds it.  ``app`` confines it to the API that button opens: a
+    ``/review`` link from a group must not also unlock ``/api/config``,
+    whose PUT rewrites ``allowed_users``.
     """
     expiry_ts = int(time.time()) + ttl
-    payload = f"{user_id}:{chat_id}:{expiry_ts}"
+    payload = f"{user_id}:{chat_id}:{app}:{expiry_ts}"
     sig = hmac.new(
         bot_token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
     ).hexdigest()
@@ -47,31 +52,34 @@ def generate_auth_token(
 
 
 def validate_auth_token(
-    token: str, bot_token: str, allowed_users: list[int]
+    token: str, bot_token: str, allowed_users: list[int], *, app: str
 ) -> int:
-    """Validate an HMAC auth token and return the user ID.
+    """Validate an HMAC auth token issued for *app* and return the user ID.
 
     Raises AuthError on failure.
     """
     parts = token.split(":")
-    if len(parts) != 4:
+    if len(parts) != 5:
         raise AuthError(401, "Malformed auth token")
 
     try:
         user_id = int(parts[0])
         # parts[1] is chat_id — not checked server-side beyond HMAC integrity
-        expiry_ts = int(parts[2])
+        expiry_ts = int(parts[3])
     except ValueError:
         raise AuthError(401, "Invalid auth token fields")
 
-    provided_sig = parts[3]
-    payload = f"{parts[0]}:{parts[1]}:{parts[2]}"
+    provided_sig = parts[4]
+    payload = ":".join(parts[:4])
     expected_sig = hmac.new(
         bot_token.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256
     ).hexdigest()
 
     if not hmac.compare_digest(expected_sig, provided_sig):
         raise AuthError(401, "Invalid auth token signature")
+
+    if parts[2] != app:
+        raise AuthError(403, "Auth token was issued for another app")
 
     if int(time.time()) > expiry_ts:
         raise AuthError(401, "Auth token has expired")
@@ -194,13 +202,19 @@ async def validate_init_data(
 
 
 async def authenticate(
-    authorization: str, bot_token: str, allowed_users: list[int]
+    authorization: str,
+    bot_token: str,
+    allowed_users: list[int],
+    *,
+    app: str | None,
 ) -> int:
     """Validate an Authorization header using either auth scheme.
 
     Accepts:
     - ``tg-init-data <initData>`` — Telegram Mini App initData
-    - ``tg-token <token>`` — HMAC auth token (for group chat URL buttons)
+    - ``tg-token <token>`` — HMAC auth token issued for *app* (group chat
+      URL buttons); refused outright when *app* is ``None``, for endpoints
+      no group button opens
 
     Returns the authenticated user ID.  Raises AuthError on failure.
     """
@@ -210,22 +224,27 @@ async def authenticate(
     if authorization.startswith("tg-init-data "):
         return await validate_init_data(authorization, bot_token, allowed_users)
     elif authorization.startswith("tg-token "):
+        if app is None:
+            raise AuthError(403, "This app only opens from a private chat")
         token = authorization.split(" ", 1)[1]
-        return validate_auth_token(token, bot_token, allowed_users)
+        return validate_auth_token(token, bot_token, allowed_users, app=app)
     else:
         raise AuthError(401, "Unsupported auth scheme")
 
 
 async def validate_token_param(
-    token: str, bot_token: str, allowed_users: list[int]
+    token: str, bot_token: str, allowed_users: list[int], *, app: str | None
 ) -> int:
     """Validate a token query parameter that could be either initData or HMAC.
 
-    HMAC tokens have the format ``user_id:chat_id:expiry_ts:sig`` (4 colon-
-    separated parts).  Telegram initData is URL-encoded key-value pairs.
+    HMAC tokens have the format ``user_id:chat_id:app:expiry_ts:sig`` (5
+    colon-separated parts), and are accepted only when issued for *app*.
+    Telegram initData is URL-encoded key-value pairs, so carries no raw colon.
     """
-    if token.count(":") == 3:
-        return validate_auth_token(token, bot_token, allowed_users)
+    if token.count(":") == 4:
+        if app is None:
+            raise AuthError(403, "This app only opens from a private chat")
+        return validate_auth_token(token, bot_token, allowed_users, app=app)
     return await validate_init_data(
         f"tg-init-data {token}", bot_token, allowed_users
     )
@@ -236,13 +255,14 @@ async def validate_token_param(
 # ---------------------------------------------------------------------------
 
 
-async def authenticate_request(request: Request) -> int:
+async def authenticate_request(request: Request, *, app: str | None) -> int:
     """Authenticate a Starlette request's Authorization header."""
     config = request.app.state.config
     return await authenticate(
         request.headers.get("authorization", ""),
         config.telegram.token,
         config.allowed_users,
+        app=app,
     )
 
 

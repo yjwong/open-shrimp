@@ -47,7 +47,8 @@ async def _authenticate(request: Request) -> int:
     config: Config = request.app.state.config
     authorization = request.headers.get("authorization", "")
     return await authenticate(
-        authorization, config.telegram.token, config.allowed_users
+        authorization, config.telegram.token, config.allowed_users,
+        app="terminal",
     )
 
 
@@ -686,7 +687,8 @@ async def login_ws_endpoint(websocket: WebSocket) -> None:
     can switch to the browser and come back without losing the session.
 
     Query params:
-        token: Telegram initData or HMAC token for authentication.
+        token: Telegram initData.  ``/login`` opens only from a private
+            chat, so a group-chat HMAC token is refused here.
     """
     global _login_session
 
@@ -695,7 +697,7 @@ async def login_ws_endpoint(websocket: WebSocket) -> None:
 
     try:
         await validate_token_param(
-            token, config.telegram.token, config.allowed_users
+            token, config.telegram.token, config.allowed_users, app=None,
         )
     except AuthError:
         await websocket.close(code=4001, reason="Unauthorized")

@@ -128,7 +128,7 @@ async def test_pdf_endpoint_serves_regenerated_content(tmp_path) -> None:
 async def test_pdf_endpoint_token_param_auth(tmp_path) -> None:
     pdf = tmp_path / "deck.pdf"
     pdf.write_bytes(PDF_BYTES)
-    token = generate_auth_token(ALLOWED_USER_ID, CHAT_ID, BOT_TOKEN)
+    token = generate_auth_token(ALLOWED_USER_ID, CHAT_ID, "preview", BOT_TOKEN)
     async with _client(_make_config(str(tmp_path))) as client:
         resp = await client.get(
             "/api/preview/pdf",

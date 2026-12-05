@@ -61,8 +61,22 @@ def make_web_app_button(
     if is_private_chat:
         return InlineKeyboardButton(text, web_app=WebAppInfo(url=url))
 
-    token = generate_auth_token(user_id, chat_id, bot_token)
+    token = generate_auth_token(user_id, chat_id, _token_app(path), bot_token)
     return InlineKeyboardButton(text, url=_append_query_param(url, "token", token))
+
+
+# Frontends mounted under a prefix other than the name their API checks for.
+_APP_BY_PREFIX = {"app": "review", "pdf": "preview"}
+
+
+def _token_app(path: str) -> str:
+    """The API a group token for *path* is good for, named by its first segment.
+
+    An unmapped prefix names itself, so a new Mini App's token matches no API
+    until that API asks for it by name.
+    """
+    prefix = urlparse(path).path.strip("/").split("/", 1)[0]
+    return _APP_BY_PREFIX.get(prefix, prefix)
 
 
 def mini_app_keyboard(

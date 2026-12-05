@@ -125,7 +125,7 @@ async def _resolve_context(
 async def create_session_endpoint(request: Request) -> JSONResponse:
     """POST /api/security-key/sessions."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
         body = await read_json_body(request)
         chat_id = int(body["chat_id"])
         raw_thread_id = body.get("thread_id")
@@ -283,7 +283,7 @@ async def _send_android_security_key_push(
 async def get_session_endpoint(request: Request) -> JSONResponse:
     """GET /api/security-key/sessions/{session_id}."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
 
@@ -327,7 +327,7 @@ async def get_session_endpoint(request: Request) -> JSONResponse:
 async def cancel_session_endpoint(request: Request) -> JSONResponse:
     """POST /api/security-key/sessions/{session_id}/cancel."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
 
@@ -352,7 +352,7 @@ async def cancel_session_endpoint(request: Request) -> JSONResponse:
 async def create_pairing_code_endpoint(request: Request) -> JSONResponse:
     """POST /api/android-companion/pairing-codes."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
 
@@ -404,7 +404,7 @@ async def pair_android_endpoint(request: Request) -> JSONResponse:
 async def list_android_devices_endpoint(request: Request) -> JSONResponse:
     """GET /api/android-companion/devices."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
     return JSONResponse({"devices": await list_android_devices(request.app.state.db)})
@@ -413,7 +413,7 @@ async def list_android_devices_endpoint(request: Request) -> JSONResponse:
 async def delete_android_device_endpoint(request: Request) -> JSONResponse:
     """DELETE /api/android-companion/devices/{device_id}."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
     ok = await revoke_android_device(

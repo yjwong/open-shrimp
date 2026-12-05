@@ -91,7 +91,8 @@ async def _authenticate(request: Request) -> int:
     config: Config = request.app.state.config
     authorization = request.headers.get("authorization", "")
     return await authenticate(
-        authorization, config.telegram.token, config.allowed_users
+        authorization, config.telegram.token, config.allowed_users,
+        app="preview",
     )
 
 
@@ -212,7 +213,8 @@ async def image_endpoint(request: Request) -> JSONResponse | FileResponse:
     try:
         if token:
             await validate_token_param(
-                token, config.telegram.token, config.allowed_users
+                token, config.telegram.token, config.allowed_users,
+                app="preview",
             )
         else:
             await _authenticate(request)
@@ -269,7 +271,8 @@ async def pdf_endpoint(request: Request) -> JSONResponse | FileResponse:
     try:
         if token:
             await validate_token_param(
-                token, config.telegram.token, config.allowed_users
+                token, config.telegram.token, config.allowed_users,
+                app="preview",
             )
         else:
             await _authenticate(request)

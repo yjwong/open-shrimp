@@ -145,6 +145,7 @@ async def _authenticate(request: Request) -> None:
         request.headers.get("authorization", ""),
         config.telegram.token,
         config.allowed_users,
+        app="secret",
     )
 
 

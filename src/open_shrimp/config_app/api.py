@@ -40,11 +40,16 @@ logger = logging.getLogger(__name__)
 
 
 async def _authenticate(request: Request) -> int:
-    """Validate the Authorization header and return the user ID."""
+    """Validate the Authorization header and return the user ID.
+
+    initData only.  PUT /api/config rewrites ``allowed_users``, and a
+    group-chat token is held by every member who tapped its button.
+    """
     config: Config = request.app.state.config
     authorization = request.headers.get("authorization", "")
     return await authenticate(
-        authorization, config.telegram.token, config.allowed_users
+        authorization, config.telegram.token, config.allowed_users,
+        app=None,
     )
 
 

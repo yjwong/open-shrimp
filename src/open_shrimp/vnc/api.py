@@ -185,6 +185,7 @@ async def vnc_ws_endpoint(websocket: WebSocket) -> None:
             token,
             config.telegram.token,
             config.allowed_users,
+            app="vnc",
         )
     except AuthError:
         await websocket.close(code=4001, reason="Unauthorized")
@@ -329,7 +330,7 @@ async def clipboard_get_endpoint(request: Request) -> JSONResponse:
 
     try:
         await validate_token_param(
-            token, config.telegram.token, config.allowed_users,
+            token, config.telegram.token, config.allowed_users, app="vnc",
         )
     except AuthError:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -368,7 +369,7 @@ async def clipboard_set_endpoint(request: Request) -> JSONResponse:
 
     try:
         await validate_token_param(
-            token, config.telegram.token, config.allowed_users,
+            token, config.telegram.token, config.allowed_users, app="vnc",
         )
     except AuthError:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)
@@ -413,7 +414,7 @@ async def security_key_session_endpoint(request: Request) -> JSONResponse:
 
     try:
         await validate_token_param(
-            token, config.telegram.token, config.allowed_users,
+            token, config.telegram.token, config.allowed_users, app="vnc",
         )
     except AuthError:
         return JSONResponse({"error": "Unauthorized"}, status_code=401)

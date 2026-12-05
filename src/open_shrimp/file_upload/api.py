@@ -190,7 +190,7 @@ async def start_endpoint(request: Request) -> JSONResponse:
     page left half-sent, since a new page cannot resume them.
     """
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app="upload")
     except AuthError as e:
         return _error(e)
     _purge_idle()

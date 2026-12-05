@@ -88,7 +88,8 @@ async def _authenticate(request: Request) -> int:
     config: Config = request.app.state.config
     authorization = request.headers.get("authorization", "")
     return await authenticate(
-        authorization, config.telegram.token, config.allowed_users
+        authorization, config.telegram.token, config.allowed_users,
+        app="review",
     )
 
 

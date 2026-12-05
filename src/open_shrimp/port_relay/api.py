@@ -118,7 +118,7 @@ async def notify_paired_device(
 async def create_session_endpoint(request: Request) -> JSONResponse:
     """POST /api/port-forward/sessions."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
         body = await read_json_body(request)
         chat_id = int(body["chat_id"])
         raw_thread_id = body.get("thread_id")
@@ -206,7 +206,7 @@ async def create_session_endpoint(request: Request) -> JSONResponse:
 async def get_session_endpoint(request: Request) -> JSONResponse:
     """GET /api/port-forward/sessions/{session_id}."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
     session = await _registry(request).get(request.path_params["session_id"])
@@ -218,7 +218,7 @@ async def get_session_endpoint(request: Request) -> JSONResponse:
 async def cancel_session_endpoint(request: Request) -> JSONResponse:
     """POST /api/port-forward/sessions/{session_id}/cancel."""
     try:
-        await authenticate_request(request)
+        await authenticate_request(request, app=None)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
     session_id = request.path_params["session_id"]
