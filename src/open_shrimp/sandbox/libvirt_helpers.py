@@ -1871,7 +1871,16 @@ def install_cli_via_ssh(
     _logger.info(
         "Installing %s into VM (ssh port %d)...", binary_name, ssh_port,
     )
-    tmp_path = f"/tmp/{binary_name}"
+    # A fixed /tmp/<name> staging path collides with the CLI's own scratch
+    # dir (opencode keeps /tmp/opencode): scp then lands inside that dir and
+    # mv moves the whole dir to final_path.  mktemp gives a fresh file, and
+    # mv -T refuses to move into a directory already sitting at final_path.
+    tmp_path = subprocess.run(
+        ["ssh", *ssh_opts, remote, "mktemp", f"/tmp/{binary_name}.XXXXXX"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
     subprocess.run(
         ["scp", *scp_opts, host_binary_path, f"{remote}:{tmp_path}"],
         check=True,
@@ -1880,7 +1889,7 @@ def install_cli_via_ssh(
     subprocess.run(
         [
             "ssh", *ssh_opts, remote, "--",
-            f"sudo mv {tmp_path} {final_path} && sudo chmod +x {final_path}",
+            f"sudo mv -T {tmp_path} {final_path} && sudo chmod 755 {final_path}",
         ],
         check=True,
         capture_output=True,

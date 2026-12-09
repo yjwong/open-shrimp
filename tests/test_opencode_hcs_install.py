@@ -82,7 +82,7 @@ def test_a_missing_binary_is_installed_from_the_linux_release():
     ) in install[2]
     # The host's own binary is never donated — a Windows host has no Linux one,
     # and the chroot is root, so no sudo.
-    assert "install -m 755 /tmp/opencode /usr/local/bin/opencode" in install[2]
+    assert 'install -m 755 "$d/opencode" /usr/local/bin/opencode' in install[2]
     assert "sudo" not in install[2]
     # The probe repeats after the install, so a silent failure cannot pass.
     assert sandbox.calls[3] == _PROBE

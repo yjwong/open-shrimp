@@ -142,16 +142,20 @@ def guest_install_script(slug: str, *, sudo: bool) -> str:
 
     Either downloader will do; the rootfs images carry one or the other, not
     reliably both, and both families carry ``sha256sum``.
+
+    The archive unpacks into a ``mktemp -d`` dir because ``/tmp/opencode`` is
+    the CLI's own scratch dir once it has run, and a binary extracted there
+    collides with it.
     """
     url = shlex.quote(opencode_download_url(slug))
-    check = shlex.quote(f"{opencode_checksum(slug)}  /tmp/opencode.tar.gz")
     run = "sudo " if sudo else ""
     return (
         "set -e; "
-        f"if command -v curl >/dev/null 2>&1; then curl -fsSL {url} -o /tmp/opencode.tar.gz; "
-        f"else wget -q -O /tmp/opencode.tar.gz {url}; fi; "
-        f"echo {check} | sha256sum -c -; "
-        "tar -xzf /tmp/opencode.tar.gz -C /tmp; "
-        f"{run}install -m 755 /tmp/opencode /usr/local/bin/opencode; "
-        "rm -f /tmp/opencode.tar.gz /tmp/opencode"
+        'd=$(mktemp -d); '
+        f'if command -v curl >/dev/null 2>&1; then curl -fsSL {url} -o "$d/opencode.tar.gz"; '
+        f'else wget -q -O "$d/opencode.tar.gz" {url}; fi; '
+        f'echo "{opencode_checksum(slug)}  $d/opencode.tar.gz" | sha256sum -c -; '
+        'tar -xzf "$d/opencode.tar.gz" -C "$d"; '
+        f'{run}install -m 755 "$d/opencode" /usr/local/bin/opencode; '
+        'rm -f "$d/opencode.tar.gz" "$d/opencode"; rmdir "$d"'
     )
