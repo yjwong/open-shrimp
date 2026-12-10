@@ -225,6 +225,31 @@ def test_rich_details_wraps_an_escaped_body() -> None:
     assert "```bash\nls -la\n```" in out
 
 
+def test_a_fence_breaks_card_tags_in_its_body() -> None:
+    code = 'x = "<details open>" if e else "<DETAILS>"\n</details>\n<summary>s</summary>'
+    out = rich_details("Bash", rich_code_block(code))
+
+    # The card's own tags are the only ones Telegram can read.
+    assert out.count("<details") == 1
+    assert out.count("</details>") == 1
+    assert "<summary>" not in out.split("</summary>", 1)[1]
+    assert f"```\n{code}\n```" in out.replace("​", "")
+
+
+def test_a_fence_leaves_other_tags_alone() -> None:
+    assert rich_code_block("<div><detailsx>") == "```\n<div><detailsx>\n```"
+
+
+def test_a_split_card_ignores_tags_inside_its_fence() -> None:
+    lines = [f"line {i}" if i % 50 else "</details>" for i in range(6000)]
+    chunks = split_message(rich_details("💻 **Bash**", rich_code_block("\n".join(lines))))
+
+    assert len(chunks) > 1
+    for chunk in chunks:
+        assert chunk.count("<details>") == chunk.count("</details>")
+    assert chunks[1].startswith("<details><summary>💻 **Bash** (cont.)</summary>")
+
+
 def test_rich_details_can_start_open() -> None:
     assert rich_details("s", "b", open=True).startswith("<details open>")
 

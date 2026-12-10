@@ -64,9 +64,18 @@ def _longest_backtick_run(code: str) -> int:
     return max((len(run) for run in re.findall(r"`+", code)), default=0)
 
 
+# Telegram reads <details> and <summary> tags even inside a fenced code block,
+# so a "</details>" in a tool's output closes the card around it and spills the
+# rest of the output out as prose.  Entities would show literally in a fence;
+# a zero-width space after the "<" breaks the tag and leaves the text reading
+# the same.
+_FENCE_TAG_RE = re.compile(r"<(?=/?(?:details|summary)\b)", re.IGNORECASE)
+_ZERO_WIDTH_SPACE = "​"
+
+
 def rich_code_block(code: str, info: str = "") -> str:
-    """Wrap *code* in a fence, with no escaping — a fence is taken literally."""
-    body = code.rstrip("\n")
+    """Wrap *code* in a fence that only its own closing line can end."""
+    body = _FENCE_TAG_RE.sub("<" + _ZERO_WIDTH_SPACE, code.rstrip("\n"))
     fence = "`" * max(3, _longest_backtick_run(body) + 1)
     return f"{fence}{info}\n{body}\n{fence}"
 
