@@ -11,6 +11,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 data class PendingSession(
@@ -75,19 +76,30 @@ data class ReadSpec(
     val requestId: String,
     /** The event source asked of. This phone answers `whatsapp` and refuses the rest. */
     val source: String,
-    /** [OP_LIST] or [OP_READ]; anything else is answered `unavailable`. */
+    /** [OP_LIST], [OP_READ] or [OP_IMAGES]; anything else is answered `unavailable`. */
     val op: String,
     /** List only: narrows the listing with [WhatsAppChat.matches]. */
     val query: String?,
-    /** Read only: the raw chat JID a listing returned. */
+    /**
+     * Read: the raw chat JID a listing returned. Images: the chat the images
+     * are in, as the host's message rows named it.
+     */
     val conversationId: String?,
     /** Read only: the timestamp floor, epoch milliseconds; null for none. */
     val after: Long?,
     val limit: Int,
+    /** Images only: the `key_id`s of the image messages wanted. */
+    val messageIds: List<String> = emptyList(),
 ) {
     companion object {
         const val OP_LIST = "list"
         const val OP_READ = "read"
+        const val OP_IMAGES = "images"
+
+        /** Why one image of an image read has no bytes, as the host spells it. */
+        const val IMAGE_NOT_FOUND = "not_found"
+        const val IMAGE_NOT_DOWNLOADED = "not_downloaded"
+        const val IMAGE_UNREADABLE = "unreadable"
 
         /** The error codes a result body may carry. */
         const val NOT_ALLOWED = "not_allowed"
@@ -112,6 +124,9 @@ data class ReadSpec(
                 conversationId = json.opt("conversation_id") as? String,
                 after = (json.opt("after") as? Number)?.toLong(),
                 limit = (json.opt("limit") as? Number)?.toInt() ?: 0,
+                messageIds = json.optJSONArray("message_ids")?.let { ids ->
+                    (0 until ids.length()).mapNotNull { ids.opt(it) as? String }
+                } ?: emptyList(),
             )
         }
     }
@@ -612,6 +627,27 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
             val json = handoverJson(chat)
             json.getJSONObject("chat").put("archived", chat.archived)
             return json.toString()
+        }
+
+        /**
+         * An images answer: every requested id once, either as a JPEG under
+         * `images` or with a reason under `missing`. *images* maps an id to
+         * its JPEG bytes, *missing* an id to one of the [ReadSpec] `IMAGE_`
+         * codes.
+         */
+        fun readImagesBody(images: Map<String, ByteArray>, missing: Map<String, String>): String {
+            val found = JSONArray()
+            for ((id, jpeg) in images) {
+                found.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("mime_type", "image/jpeg")
+                        .put("data", Base64.getEncoder().encodeToString(jpeg)),
+                )
+            }
+            val absent = JSONArray()
+            for ((id, reason) in missing) absent.put(JSONObject().put("id", id).put("reason", reason))
+            return JSONObject().put("images", found).put("missing", absent).toString()
         }
 
         /** A refusal or failure, one of the [ReadSpec] error codes. */

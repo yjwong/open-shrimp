@@ -20,12 +20,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import place.wong.shrimp.companion.data.IWhatsAppReader
+import place.wong.shrimp.companion.data.ImageDownscale
 import place.wong.shrimp.companion.data.LogStore
 import place.wong.shrimp.companion.data.Prefs
 import place.wong.shrimp.companion.data.ReadAllowlist
 import place.wong.shrimp.companion.data.ReadSpec
 import place.wong.shrimp.companion.data.ServerApi
 import place.wong.shrimp.companion.data.WhatsAppContacts
+import place.wong.shrimp.companion.data.WhatsAppImage
 import place.wong.shrimp.companion.data.WhatsAppQuery
 import place.wong.shrimp.companion.data.WhatsAppReader
 
@@ -38,7 +41,8 @@ import place.wong.shrimp.companion.data.WhatsAppReader
  * reader, and a signed `POST` of the result or of the refusal. A refused read
  * never opens the store when the refusal does not depend on it, and a chat
  * the store shows to be refused is answered `not_allowed` with nothing of it
- * attached: content leaves the phone only for a chat the allowlist passes.
+ * attached: content leaves the phone only for a chat the allowlist passes, or,
+ * for images, a chat the feed already streams.
  *
  * `shortService` rather than `dataSync` or `specialUse`. The host stops
  * waiting 30 s after the push for the claim and 90 s after the claim for the
@@ -203,6 +207,7 @@ class ConversationReadService : Service() {
         return when (spec.op) {
             ReadSpec.OP_LIST -> list(spec, allowlist)
             ReadSpec.OP_READ -> read(spec, allowlist)
+            ReadSpec.OP_IMAGES -> images(spec, allowlist)
             else -> Outcome(
                 ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "Unknown read operation"),
                 "Refused a read the phone does not understand",
@@ -273,6 +278,86 @@ class ConversationReadService : Service() {
                 "Sent ${chat.messages.size} messages from $label",
             )
         }
+    }
+
+    /**
+     * Send named image messages from one chat, downscaled.
+     *
+     * A chat's images may leave the phone if the read allowlist passes the
+     * chat, or if the chat is in the feed selection: that selection already
+     * streams the chat's messages to the host, and an image is one of them.
+     * A chat handed over once and in neither is refused, because nothing on
+     * the phone records that handover.
+     *
+     * Decided per message against the chat the store finds it in, before a
+     * byte of the file is read, and one refused message refuses the whole
+     * request.
+     */
+    private fun images(spec: ReadSpec, allowlist: ReadAllowlist): Outcome {
+        val jid = spec.conversationId?.takeIf { it.isNotEmpty() }
+            ?: return Outcome(
+                ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "The request names no conversation"),
+                "Refused an image read that named no chat",
+            )
+        val ids = spec.messageIds.distinct()
+        if (ids.isEmpty() || ids.size > MAX_IMAGES) {
+            return Outcome(
+                ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "An image read names 1 to $MAX_IMAGES messages"),
+                "Refused an image read of ${ids.size} images",
+            )
+        }
+        val selected = Prefs(this).whatsappChats
+        val shown = WhatsAppContacts.phone(jid) ?: jid
+        if (allowlist.mode == ReadAllowlist.Mode.OFF && selected.isEmpty()) {
+            return refused("Refused to send images from $shown")
+        }
+        publish("OpenShrimp is fetching images from: $shown")
+        WhatsAppReader.acquire(this).use { lease ->
+            val reader = lease.reader()
+            reader.refresh()
+            val images = LinkedHashMap<String, ByteArray>()
+            val missing = LinkedHashMap<String, String>()
+            for (id in ids) {
+                val found = reader.image(jid, id)
+                if (found.state == WhatsAppImage.NOT_FOUND) {
+                    missing[id] = ReadSpec.IMAGE_NOT_FOUND
+                    continue
+                }
+                val chat = found.chatJid
+                val allowed = chat != null && (
+                    allowlist.allows(chat, ReadAllowlist.isGroup(chat), found.archived) || chat in selected
+                )
+                if (!allowed) return refused("Refused to send images from $shown")
+                if (found.state != WhatsAppImage.FOUND) {
+                    missing[id] = ReadSpec.IMAGE_NOT_DOWNLOADED
+                    continue
+                }
+                val jpeg = if (found.size in 1..ImageDownscale.MAX_SOURCE_BYTES) {
+                    ImageDownscale.jpeg(readImage(reader, jid, id, found.size))
+                } else {
+                    null
+                }
+                if (jpeg == null) missing[id] = ReadSpec.IMAGE_UNREADABLE else images[id] = jpeg
+            }
+            return Outcome(
+                ServerApi.readImagesBody(images, missing),
+                "Sent ${images.size} of ${ids.size} images from $shown",
+            )
+        }
+    }
+
+    /** The whole file, in pieces that each fit a Binder transaction. */
+    private fun readImage(reader: IWhatsAppReader, jid: String, id: String, size: Long): ByteArray {
+        val bytes = ByteArray(size.toInt())
+        var filled = 0
+        while (filled < bytes.size) {
+            val chunk = reader.imageBytes(jid, id, filled.toLong(), WhatsAppReaderService.MAX_IMAGE_CHUNK)
+            if (chunk.isEmpty()) return bytes.copyOf(filled)
+            val taken = minOf(chunk.size, bytes.size - filled)
+            chunk.copyInto(bytes, filled, 0, taken)
+            filled += taken
+        }
+        return bytes
     }
 
     private fun refused(record: String): Outcome =
@@ -366,6 +451,13 @@ class ConversationReadService : Service() {
          * keeps a malformed limit from asking for every chat on the phone.
          */
         private const val MAX_LIST_CHATS = 500
+
+        /**
+         * Images one answer carries. Mirrors `MAX_IMAGES_PER_READ` in the
+         * host's `open_shrimp/events/whatsapp.py`, sized so four JPEGs at
+         * [ImageDownscale.MAX_JPEG_BYTES] fit the host's 4 MB answer body.
+         */
+        private const val MAX_IMAGES = 4
 
         private const val CHANNEL_ID = "conversation_reads"
         private const val RECORD_TAG = "conversation_read"

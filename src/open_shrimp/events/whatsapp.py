@@ -17,7 +17,9 @@ delivering through the feed unchanged.
 
 A third path runs the other way: an on-demand read, where an agent asks and
 the phone answers one signed spec.  It emits nothing and touches no cursor;
-the transcript goes back to the waiting tool call, not to a topic.
+the transcript goes back to the waiting tool call, not to a topic.  Image
+bytes only ever travel this way: every path carries an image as a
+placeholder, and ``read_images`` asks the phone for named ones afterwards.
 
 Restart-durable dedup for the feed lives on the phone, which advances its
 ``message._id`` watermark only after the host accepts a batch (the sink's own
@@ -40,6 +42,9 @@ from open_shrimp.events.base import (
     Delivery,
     DeliveryOutcome,
     EmitFn,
+    FetchedImage,
+    ImageRead,
+    ImageRef,
     ReadChannel,
     ReadUnavailable,
 )
@@ -63,6 +68,7 @@ MEDIA_PLACEHOLDERS: dict[int, str] = {
     20: "[sticker]",
 }
 TEXT_TYPE = 0
+IMAGE_TYPE = 1
 DOCUMENT_TYPE = 9
 ACCEPTED_TYPES = frozenset({TEXT_TYPE, *MEDIA_PLACEHOLDERS})
 
@@ -108,25 +114,58 @@ def chat_server(row: dict) -> str | None:
     return _jid_server(_text(row.get("chat_jid")))
 
 
-def _placeholder(mtype: int | None, row: dict) -> str:
-    """Bracketed stand-in for a media row, with the filename when useful."""
+def _image_id(row: dict) -> str | None:
+    """The id an image row is fetched by, or None if it cannot be fetched.
+
+    The message's ``key_id``, which the phone finds the row by within its
+    chat.  A row without both is still drawn, as a bare ``[image]``.
+    """
+    if _message_type(row) != IMAGE_TYPE or _text(row.get("chat_jid")) is None:
+        return None
+    return _text(row.get("key_id"))
+
+
+def _placeholder(mtype: int | None, row: dict, *, image_ids: bool) -> str:
+    """Bracketed stand-in for a media row, with the filename or id when useful."""
     if mtype == DOCUMENT_TYPE:
         path = _text(row.get("file_path"))
         if path:
             return f"[document: {path.rsplit('/', 1)[-1]}]"
+    if image_ids and (image_id := _image_id(row)):
+        return f"[image id={image_id}]"
     return MEDIA_PLACEHOLDERS.get(mtype, "[media]")
 
 
-def message_text(row: dict) -> str | None:
-    """Body for a row: its text, or a placeholder plus any media caption."""
+def message_text(row: dict, *, image_ids: bool = False) -> str | None:
+    """Body for a row: its text, or a placeholder plus any media caption.
+
+    *image_ids* draws an image as ``[image id=…]``, which a transcript needs
+    so the agent can say which line's image it wants.  A feed event is one
+    message, so its inbox card keeps the bare ``[image]`` and
+    ``read_inbound_event`` names the id instead.
+    """
     mtype = _message_type(row)
     if mtype == TEXT_TYPE:
         body = _text(row.get("text"))
     else:
-        placeholder = _placeholder(mtype, row)
+        placeholder = _placeholder(mtype, row, image_ids=image_ids)
         caption = _text(row.get("caption"))
         body = f"{placeholder} {caption}" if caption else placeholder
     return body[:MAX_TEXT_CHARS] if body else None
+
+
+def image_refs(rows: list[dict]) -> list[ImageRef]:
+    """Every fetchable image among *rows*, in row order.
+
+    Applies the same type allowlist as drawing does, so no id is offered for
+    a row the agent was never shown.
+    """
+    refs: list[ImageRef] = []
+    for row in rows:
+        image_id = _image_id(row)
+        if image_id is not None:
+            refs.append(ImageRef(conversation_id=row["chat_jid"], image_id=image_id))
+    return refs
 
 
 def resolve_sender_id(row: dict) -> str | None:
@@ -256,7 +295,7 @@ def _drawn_rows(chat: dict, rows: list[dict]) -> list[tuple[str | None, str]]:
     for row in rows:
         if _message_type(row) not in ACCEPTED_TYPES:
             continue
-        body = message_text(row)
+        body = message_text(row, image_ids=True)
         if body is None:
             continue
         stamp = stamp_millis(row.get("timestamp"))
@@ -378,6 +417,17 @@ def should_ingest(row: dict) -> bool:
 # names the service rather than whatever the operator called the source.
 READ_SOURCE = "whatsapp"
 
+# Images one phone answer may carry.  The phone downscales each to a JPEG of
+# at most 512 KB, so four fit the 4 MB answer body with base64's third added.
+MAX_IMAGES_PER_READ = 4
+
+# Why the phone could not produce one image, keyed by the code it answers with.
+IMAGE_MISSING_REASONS: dict[str, str] = {
+    "not_found": "the phone has no image message with this id in that chat",
+    "not_downloaded": "the image was never downloaded to the phone, or was deleted",
+    "unreadable": "the phone could not decode the image file",
+}
+
 
 def _identifier(chat: dict) -> str:
     """What tells this chat apart from a same-named one on an approval card.
@@ -421,6 +471,8 @@ class WhatsAppAdapter:
     its own allowlist to both list and read, so a chat it refuses is neither
     listed nor read whatever the host asks.
     """
+
+    max_images_per_read = MAX_IMAGES_PER_READ
 
     def __init__(
         self, source: EventSourceConfig, read_channel: ReadChannel | None = None,
@@ -548,4 +600,47 @@ class WhatsAppAdapter:
             name=_text(chat.get("subject")) or _text(chat.get("name")),
             text=render_transcript(chat, rows, truncated),
             truncated=truncated,
+            images=tuple(image_refs(rows)),
+        )
+
+    def event_images(self, raw: dict) -> list[ImageRef]:
+        """The images a stored feed event or handover carries.
+
+        A feed event's ``raw`` is the row itself; a handover's holds the
+        chat's rows under ``messages``.
+        """
+        rows = raw.get("messages")
+        if isinstance(rows, list):
+            return image_refs([row for row in rows if isinstance(row, dict)])
+        return image_refs([raw])
+
+    async def read_images(
+        self, conversation_id: str, image_ids: list[str],
+    ) -> ImageRead:
+        """Ask the phone for *image_ids* from one chat.
+
+        The phone decides afresh whether the chat may be read, so an id the
+        host offered is no licence on its own.
+        """
+        body = await self._ask_phone({
+            "op": "images",
+            "query": None,
+            "conversation_id": conversation_id,
+            "after": None,
+            "limit": len(image_ids),
+            "message_ids": list(image_ids),
+        })
+        return ImageRead(
+            images=[
+                FetchedImage(
+                    image_id=image["id"],
+                    mime_type=image["mime_type"],
+                    data=image["data"],
+                )
+                for image in body["images"]
+            ],
+            missing={
+                item["id"]: IMAGE_MISSING_REASONS[item["reason"]]
+                for item in body["missing"]
+            },
         )

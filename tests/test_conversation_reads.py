@@ -8,6 +8,7 @@ route that resolves it must share one event loop, as they do in the bot.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -369,6 +370,72 @@ async def test_malformed_answer_is_400_and_leaves_the_request_open(rig, spec, bo
     good = LIST_RESULT if spec is LIST_SPEC else READ_RESULT
     assert (await rig.pixel.post(request_id, good)).status_code == 200
     assert await task == good
+
+
+# --- images ----------------------------------------------------------------------
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+IMAGES_SPEC = {
+    "source": "whatsapp",
+    "op": "images",
+    "query": None,
+    "conversation_id": MUM,
+    "after": None,
+    "limit": 2,
+    "message_ids": ["3EB0AA", "3EB0BB"],
+}
+IMAGES_RESULT = {
+    "images": [
+        {"id": "3EB0AA", "mime_type": "image/jpeg",
+         "data": base64.b64encode(JPEG).decode()},
+    ],
+    "missing": [{"id": "3EB0BB", "reason": "not_downloaded"}],
+}
+
+
+@pytest.mark.asyncio
+async def test_images_round_trip_decodes_the_jpeg(rig):
+    task, request_id = await _started(rig, IMAGES_SPEC)
+    got = await rig.pixel.get(request_id)
+    assert got.json()["message_ids"] == ["3EB0AA", "3EB0BB"]
+    assert (await rig.pixel.post(request_id, IMAGES_RESULT)).status_code == 200
+    assert await task == {
+        "images": [{"id": "3EB0AA", "mime_type": "image/jpeg", "data": JPEG}],
+        "missing": [{"id": "3EB0BB", "reason": "not_downloaded"}],
+    }
+
+
+def _image(**overrides: Any) -> dict:
+    return {**IMAGES_RESULT["images"][0], **overrides}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        # An id left unanswered.
+        {"images": [_image()], "missing": []},
+        # An id nobody asked for.
+        {"images": [_image(), _image(id="3EB0CC")], "missing": []},
+        # The same id twice.
+        {"images": [_image(), _image()], "missing": []},
+        {**IMAGES_RESULT, "images": [_image(mime_type="image/png")]},
+        {**IMAGES_RESULT, "images": [_image(data="not base64!")]},
+        {**IMAGES_RESULT,
+         "images": [_image(data=base64.b64encode(b"GIF89a").decode())]},
+        {**IMAGES_RESULT,
+         "images": [_image(data=base64.b64encode(JPEG * 20_000).decode())]},
+        {**IMAGES_RESULT, "missing": [{"id": "3EB0BB", "reason": "lost"}]},
+        {"images": "nope", "missing": []},
+    ],
+)
+@pytest.mark.asyncio
+async def test_malformed_images_answer_is_400(rig, body):
+    task, request_id = await _started(rig, IMAGES_SPEC)
+    await rig.pixel.get(request_id)
+    assert (await rig.pixel.post(request_id, body)).status_code == 400
+    assert not task.done()
+    assert (await rig.pixel.post(request_id, IMAGES_RESULT)).status_code == 200
+    assert (await task)["images"][0]["data"] == JPEG
 
 
 # --- the push ---------------------------------------------------------------------

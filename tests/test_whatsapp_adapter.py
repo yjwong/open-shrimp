@@ -3,12 +3,18 @@
 import pytest
 
 from open_shrimp.config import EventSourceConfig
-from open_shrimp.events.base import Delivery, DeliveryOutcome, SupportsIngest
+from open_shrimp.events.base import (
+    Delivery,
+    DeliveryOutcome,
+    ImageRef,
+    SupportsIngest,
+)
 from open_shrimp.events.whatsapp import (
     MAX_TEXT_CHARS,
     WhatsAppAdapter,
     build_event,
     format_sender,
+    image_refs,
     message_text,
     resolve_sender_id,
     should_ingest,
@@ -378,3 +384,60 @@ async def test_ingest_before_start_is_an_error():
     adapter = WhatsAppAdapter(make_source())
     with pytest.raises(RuntimeError):
         await adapter.ingest([make_row()])
+
+
+# ── Images ──────────────────────────────────────────────────────────────────
+
+
+def test_feed_event_keeps_the_bare_image_placeholder():
+    row = make_row(message_type=1, text=None, caption="the menu")
+    assert build_event("whatsapp", row).text == "[image] the menu"
+
+
+def test_transcript_line_names_the_image_by_key_id():
+    row = make_row(message_type=1, text=None)
+    assert message_text(row, image_ids=True) == "[image id=3EB0ABC]"
+
+
+def test_image_without_an_identity_is_drawn_but_not_offered():
+    row = make_row(message_type=1, text=None, key_id=None)
+    assert message_text(row, image_ids=True) == "[image]"
+    assert image_refs([row]) == []
+
+
+def test_event_images_reads_a_feed_row_and_a_handover():
+    adapter = WhatsAppAdapter(make_source())
+    photo = make_row(message_type=1, text=None)
+    assert adapter.event_images(photo) == [
+        ImageRef("6591234567@s.whatsapp.net", "3EB0ABC"),
+    ]
+    handover = {
+        "chat": {"jid": "6591234567@s.whatsapp.net"},
+        "messages": [make_row(id=1), photo, make_row(id=3, message_type=9)],
+        "truncated": False,
+    }
+    assert adapter.event_images(handover) == [
+        ImageRef("6591234567@s.whatsapp.net", "3EB0ABC"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_read_images_maps_the_phone_answer():
+    specs: list[dict] = []
+
+    async def channel(spec: dict) -> dict:
+        specs.append(spec)
+        return {
+            "images": [{"id": "A", "mime_type": "image/jpeg", "data": b"\xff\xd8\xff"}],
+            "missing": [{"id": "B", "reason": "not_found"}],
+        }
+
+    adapter = WhatsAppAdapter(make_source(), channel)
+    read = await adapter.read_images("6591234567@s.whatsapp.net", ["A", "B"])
+    assert specs[0]["op"] == "images"
+    assert specs[0]["source"] == "whatsapp"
+    assert specs[0]["message_ids"] == ["A", "B"]
+    assert [image.image_id for image in read.images] == ["A"]
+    assert read.images[0].data == b"\xff\xd8\xff"
+    assert "no image message" in read.missing["B"]
+

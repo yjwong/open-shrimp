@@ -1,0 +1,39 @@
+package place.wong.shrimp.companion.data
+
+import android.os.Parcelable
+import kotlinx.parcelize.Parcelize
+
+/**
+ * One image message as the root reader found it, before any of it is read.
+ *
+ * The bytes come separately, through `IWhatsAppReader.imageBytes`, in pieces
+ * that fit the ~1 MB Binder transaction buffer, and only once the caller has
+ * put [chatJid] to the allowlist. A descriptor to the file would avoid the
+ * pieces, but it would carry the label of `/data/media`, which the app's own
+ * SELinux domain is not granted to read.
+ *
+ * [chatJid] and [archived] describe the chat the message was found in, as the
+ * store has them, because they are what the allowlist decides on. The JID the
+ * host named the chat by is only how the row was looked up: it is the resolved
+ * phone JID for a LID chat, while selections and the allowlist are keyed by
+ * the raw one.
+ */
+@Parcelize
+data class WhatsAppImage(
+    val state: Int,
+    /** The raw JID of the chat holding the message; null when [state] is [NOT_FOUND]. */
+    val chatJid: String?,
+    val archived: Boolean,
+    /** The file's length in bytes when [state] is [FOUND], else 0. */
+    val size: Long,
+) : Parcelable {
+    companion object {
+        const val FOUND = 0
+
+        /** No image message with that key in that chat. */
+        const val NOT_FOUND = 1
+
+        /** The message exists, but its file is not on the phone. */
+        const val NOT_DOWNLOADED = 2
+    }
+}

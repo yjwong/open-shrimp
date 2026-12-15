@@ -81,4 +81,42 @@ class ReadWireTest {
         assertEquals("unavailable", failed.getString("error"))
         assertEquals("no root", failed.getString("detail"))
     }
+
+    @Test
+    fun `an images spec carries the message ids`() {
+        val spec = ReadSpec.parse(
+            """{"request_id":"r3","source":"whatsapp","op":"images","query":null,
+               "conversation_id":"6591234567@s.whatsapp.net","after":null,"limit":2,
+               "message_ids":["3EB0AA","3EB0BB"]}""",
+        )
+        assertEquals(ReadSpec.OP_IMAGES, spec.op)
+        assertEquals(listOf("3EB0AA", "3EB0BB"), spec.messageIds)
+    }
+
+    @Test
+    fun `a spec without message ids has none`() {
+        val spec = ReadSpec.parse(
+            """{"request_id":"r4","source":"whatsapp","op":"list","query":null,
+               "conversation_id":null,"after":null,"limit":20}""",
+        )
+        assertTrue(spec.messageIds.isEmpty())
+    }
+
+    @Test
+    fun `an images body answers each id once, as base64 or with a reason`() {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x00)
+        val body = JSONObject(
+            ServerApi.readImagesBody(
+                mapOf("3EB0AA" to jpeg),
+                mapOf("3EB0BB" to ReadSpec.IMAGE_NOT_DOWNLOADED),
+            ),
+        )
+        val image = body.getJSONArray("images").getJSONObject(0)
+        assertEquals("3EB0AA", image.getString("id"))
+        assertEquals("image/jpeg", image.getString("mime_type"))
+        assertEquals("/9j/AA==", image.getString("data"))
+        val missing = body.getJSONArray("missing").getJSONObject(0)
+        assertEquals("3EB0BB", missing.getString("id"))
+        assertEquals("not_downloaded", missing.getString("reason"))
+    }
 }

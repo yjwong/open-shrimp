@@ -23,6 +23,7 @@ import place.wong.shrimp.companion.data.HandoverWindow
 import place.wong.shrimp.companion.data.WhatsAppContacts
 import place.wong.shrimp.companion.data.WhatsAppHandover
 import place.wong.shrimp.companion.data.WhatsAppIdentity
+import place.wong.shrimp.companion.data.WhatsAppImage
 import place.wong.shrimp.companion.data.WalCopy
 import place.wong.shrimp.companion.data.WhatsAppMessage
 import place.wong.shrimp.companion.data.WhatsAppQuery
@@ -366,6 +367,66 @@ class WhatsAppReaderService : RootService() {
                 messages = messages,
                 truncated = window.truncated,
             )
+        }
+
+        /**
+         * The file is read from the live media directory, not from a
+         * snapshot: media is written once and never rewritten in place, so
+         * there is no log to replay and no live state a read could disturb.
+         * The row that names it does come from the snapshot, which [refresh]
+         * keeps current.
+         */
+        @Synchronized
+        override fun image(jid: String?, keyId: String?): WhatsAppImage {
+            val row = imageRow(jid, keyId)
+                ?: return WhatsAppImage(WhatsAppImage.NOT_FOUND, null, false, 0)
+            val file = row.file
+                ?: return WhatsAppImage(WhatsAppImage.NOT_DOWNLOADED, row.chatJid, row.archived, 0)
+            lastImage = Triple(jid.orEmpty(), keyId.orEmpty(), file)
+            return WhatsAppImage(WhatsAppImage.FOUND, row.chatJid, row.archived, file.length())
+        }
+
+        /**
+         * The file the last [image] found, so the chunks that follow it seek
+         * straight into it rather than each repeating the lookup.
+         */
+        private var lastImage: Triple<String, String, File>? = null
+
+        @Synchronized
+        override fun imageBytes(jid: String?, keyId: String?, offset: Long, length: Int): ByteArray {
+            require(offset >= 0 && length in 1..MAX_IMAGE_CHUNK) { "A chunk is 1..$MAX_IMAGE_CHUNK bytes from a non-negative offset" }
+            val file = lastImage?.takeIf { it.first == jid && it.second == keyId }?.third
+                ?: imageRow(jid, keyId)?.file
+                ?: throw IllegalStateException("The image message or its file is gone")
+            return try {
+                RandomAccessFile(file, "r").use { raf ->
+                    val available = (raf.length() - offset).coerceAtLeast(0)
+                    val chunk = ByteArray(minOf(length.toLong(), available).toInt())
+                    raf.seek(offset)
+                    raf.readFully(chunk)
+                    chunk
+                }
+            } catch (e: IOException) {
+                throw IllegalStateException("The image file could not be read: ${e.message}")
+            }
+        }
+
+        /** The image message a key names in a chat, or null if the snapshot holds none. */
+        private fun imageRow(jid: String?, keyId: String?): ImageRow? {
+            val db = requireDatabase()
+            val chat = jid.orEmpty()
+            val key = keyId.orEmpty()
+            require(chat.isNotEmpty() && key.isNotEmpty()) { "An image read names a chat and a message key" }
+            return query {
+                db.rawQuery(WhatsAppQuery.IMAGE_BY_KEY, arrayOf(chat, chat, key)).use { c ->
+                    if (!c.moveToFirst()) return@use null
+                    ImageRow(
+                        chatJid = c.getString(c.getColumnIndexOrThrow("chat_jid")),
+                        archived = c.getInt(c.getColumnIndexOrThrow("archived")) != 0,
+                        file = WhatsAppQuery.mediaFile(c.getString(c.getColumnIndexOrThrow("file_path"))),
+                    )
+                }
+            }
         }
 
         /** The chat a JID names in the open snapshot, or null if it holds none. */
@@ -814,6 +875,9 @@ class WhatsAppReaderService : RootService() {
         val archived: Boolean,
     )
 
+    /** An image message, the chat it is in, and its file if the phone has it. */
+    private data class ImageRow(val chatJid: String?, val archived: Boolean, val file: File?)
+
     /**
      * Column indices for a message query, resolved once per query.
      *
@@ -961,6 +1025,12 @@ class WhatsAppReaderService : RootService() {
         private const val ROW_OVERHEAD_CHARS = 64
 
         private const val MAX_ROWS = 500
+
+        /**
+         * Ceiling on one [IWhatsAppReader.imageBytes] answer, a quarter of the
+         * transaction buffer the whole process shares.
+         */
+        const val MAX_IMAGE_CHUNK = 256 * 1024
 
         /** How many JIDs one resolution statement binds, under SQLite's variable ceiling. */
         private const val RESOLVE_CHUNK = 500

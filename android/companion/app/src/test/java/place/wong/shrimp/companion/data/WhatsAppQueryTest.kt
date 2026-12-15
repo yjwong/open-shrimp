@@ -293,4 +293,35 @@ class WhatsAppQueryTest {
             ),
         )
     }
+
+    @Test
+    fun `a relative media path lands under the scoped-storage media root`() {
+        assertEquals(
+            "/data/media/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-1.jpg",
+            WhatsAppQuery.mediaCandidates("Media/WhatsApp Images/IMG-1.jpg").first().path,
+        )
+    }
+
+    @Test
+    fun `an absolute shared-storage path is read from what it is mounted from`() {
+        assertEquals(
+            "/data/media/0/WhatsApp/Media/WhatsApp Images/IMG-2.jpg",
+            WhatsAppQuery.mediaCandidates("/storage/emulated/0/WhatsApp/Media/WhatsApp Images/IMG-2.jpg").single().path,
+        )
+    }
+
+    @Test
+    fun `a path that climbs out of the media roots names no file`() {
+        assertTrue(WhatsAppQuery.mediaCandidates("../../../../data/com.whatsapp/databases/msgstore.db").isEmpty())
+        assertTrue(WhatsAppQuery.mediaCandidates("/data/data/com.whatsapp/databases/msgstore.db").isEmpty())
+        assertTrue(WhatsAppQuery.mediaCandidates("/storage/emulated/0/Download/secret.jpg").isEmpty())
+        assertTrue(WhatsAppQuery.mediaCandidates(null).isEmpty())
+        assertTrue(WhatsAppQuery.mediaCandidates("  ").isEmpty())
+    }
+
+    @Test
+    fun `the image lookup reads only image rows`() {
+        assertTrue(WhatsAppQuery.IMAGE_BY_KEY.contains("m.message_type = 1"))
+        assertTrue(WhatsAppQuery.IMAGE_BY_KEY.contains("m.key_id = ?"))
+    }
 }

@@ -29,6 +29,7 @@ adapter reaches it through the ``ReadChannel`` it was built with.
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import secrets
 from dataclasses import dataclass, field
@@ -44,6 +45,7 @@ from open_shrimp.android_companion import (
     list_active_android_push_devices,
 )
 from open_shrimp.events.base import ReadUnavailable
+from open_shrimp.events.whatsapp import IMAGE_MISSING_REASONS
 from open_shrimp.review.auth import (
     AuthError,
     read_json_body,
@@ -63,6 +65,11 @@ _PHONE_ERRORS: dict[str, str] = {
     "not_found": "The phone has no such conversation.",
 }
 _MAX_DETAIL_CHARS = 300
+
+# The phone caps each re-encoded image at 512 KB; this only bounds what one
+# malformed answer may hand the agent.
+_MAX_IMAGE_BYTES = 1024 * 1024
+_JPEG_MAGIC = b"\xff\xd8\xff"
 
 
 @dataclass
@@ -211,6 +218,52 @@ def _validated_list(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, Any
     return {"chats": chats, "omitted": omitted}
 
 
+def _validated_images(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """The images answer, with each image's base64 decoded to bytes.
+
+    Every requested id must be answered exactly once, as an image or as a
+    missing one, so the agent hears about each id it asked for.  The phone
+    re-encodes every image, so anything but a JPEG under the size cap is a
+    phone that is not running this contract.
+    """
+    images = body.get("images")
+    missing = body.get("missing")
+    if not isinstance(images, list) or not isinstance(missing, list):
+        raise AuthError(400, "images and missing must be lists")
+    requested = spec["message_ids"]
+    answered: list[str] = []
+    decoded: list[dict[str, Any]] = []
+    for image in images:
+        if not isinstance(image, dict) or not isinstance(image.get("id"), str):
+            raise AuthError(400, "each image must be a mapping with a string 'id'")
+        if image.get("mime_type") != "image/jpeg":
+            raise AuthError(400, "images[].mime_type must be image/jpeg")
+        try:
+            data = base64.b64decode(image.get("data"), validate=True)
+        except (TypeError, ValueError) as exc:
+            raise AuthError(400, "images[].data must be base64") from exc
+        if not data.startswith(_JPEG_MAGIC) or len(data) > _MAX_IMAGE_BYTES:
+            raise AuthError(
+                400, f"images[].data must be a JPEG of at most {_MAX_IMAGE_BYTES} bytes",
+            )
+        answered.append(image["id"])
+        decoded.append({"id": image["id"], "mime_type": "image/jpeg", "data": data})
+    for item in missing:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            raise AuthError(400, "each missing entry must be a mapping with a string 'id'")
+        if item.get("reason") not in IMAGE_MISSING_REASONS:
+            raise AuthError(
+                400, f"missing[].reason must be one of {sorted(IMAGE_MISSING_REASONS)}",
+            )
+        answered.append(item["id"])
+    if sorted(answered) != sorted(requested):
+        raise AuthError(400, "images and missing must answer each requested id once")
+    return {
+        "images": decoded,
+        "missing": [{"id": m["id"], "reason": m["reason"]} for m in missing],
+    }
+
+
 def _validated_result(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     """The result in *body* for *spec*, or raise ``AuthError`` saying why not.
 
@@ -224,6 +277,8 @@ def _validated_result(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, A
         return _validated_error(body)
     if spec["op"] == "list":
         return _validated_list(spec, body)
+    if spec["op"] == "images":
+        return _validated_images(spec, body)
     return _validated_handover(body)
 
 

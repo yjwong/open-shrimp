@@ -4,6 +4,7 @@ import place.wong.shrimp.companion.data.IWhatsAppWatcher;
 import place.wong.shrimp.companion.data.WhatsAppBatch;
 import place.wong.shrimp.companion.data.WhatsAppChats;
 import place.wong.shrimp.companion.data.WhatsAppHandover;
+import place.wong.shrimp.companion.data.WhatsAppImage;
 
 /**
  * The uid-0 side of the WhatsApp message reader. Implemented by
@@ -133,4 +134,24 @@ interface IWhatsAppReader {
      * answer from a store that could not be read.
      */
     WhatsAppHandover readChat(String jid, long after, int limit);
+
+    /**
+     * The image message keyId names in the chat jid names, and its file's size.
+     *
+     * jid may be the chat's raw JID or the phone JID a LID chat resolves to,
+     * which is the form message rows carry. The answer says which chat the
+     * message is in, as the store has it, so the caller can put it to the
+     * allowlist before reading a byte; nothing is decided here.
+     *
+     * Only files under WhatsApp's own media directories are considered,
+     * whatever the row's path says.
+     */
+    WhatsAppImage image(String jid, String keyId);
+
+    /**
+     * Up to length bytes of the file image() found for the same jid and keyId,
+     * from offset. Fewer come back at the end of the file, and none past it.
+     * Throws IllegalStateException when the message or its file is gone.
+     */
+    byte[] imageBytes(String jid, String keyId, long offset, int length);
 }

@@ -178,16 +178,51 @@ class ConversationList:
 
 
 @dataclass(frozen=True)
+class ImageRef:
+    """One image message a transcript or event named, as it can be fetched.
+
+    ``image_id`` is what the rendered text shows the agent; the pair is what
+    the source needs to find the image again.
+    """
+
+    conversation_id: str
+    image_id: str
+
+
+@dataclass(frozen=True)
 class ConversationRead:
     """One conversation's messages, rendered as a transcript.
 
     ``truncated`` is True when messages exist that the limit left out.
+    ``images`` are the image messages the transcript shows by id.
     """
 
     conversation_id: str
     name: str | None
     text: str
     truncated: bool
+    images: tuple[ImageRef, ...] = ()
+
+
+@dataclass(frozen=True)
+class FetchedImage:
+    """One image's bytes as the source sent them."""
+
+    image_id: str
+    mime_type: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class ImageRead:
+    """What a fetch of several images produced.
+
+    Every requested id lands in exactly one of the two: ``missing`` maps an
+    id to the sentence saying why it has no bytes.
+    """
+
+    images: list[FetchedImage]
+    missing: dict[str, str]
 
 
 # Sends one read spec to whatever answers for the source and returns the
@@ -215,3 +250,27 @@ class SupportsRead(Protocol):
     async def read_conversation(
         self, conversation_id: str, after: datetime | None, limit: int
     ) -> ConversationRead: ...
+
+
+@runtime_checkable
+class SupportsImages(Protocol):
+    """Optional adapter capability: fetch the images messages carried.
+
+    Event text and transcripts stand an image in with a placeholder; the
+    bytes stay at the source until an agent asks for named ones.
+    ``event_images`` finds the images a stored event's ``raw`` payload names,
+    so the tool layer can accept exactly those ids.  ``read_images`` raises
+    :class:`ReadUnavailable` when the source cannot answer at all, and reports
+    a single image it could not produce in ``ImageRead.missing``.
+
+    ``max_images_per_read`` is the most ids one ``read_images`` call may
+    name; callers enforce it.
+    """
+
+    max_images_per_read: int
+
+    def event_images(self, raw: dict) -> list[ImageRef]: ...
+
+    async def read_images(
+        self, conversation_id: str, image_ids: list[str]
+    ) -> ImageRead: ...

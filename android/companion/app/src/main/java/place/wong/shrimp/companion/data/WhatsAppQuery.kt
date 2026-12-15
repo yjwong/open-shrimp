@@ -1,5 +1,7 @@
 package place.wong.shrimp.companion.data
 
+import java.io.File
+
 /**
  * The queries the store is read with, and the rules that bound them.
  *
@@ -299,6 +301,88 @@ object WhatsAppQuery {
         WHERE cj.raw_string = ?
         LIMIT 1
     """
+
+    /**
+     * One image message, found by its key within the chat a JID names.
+     *
+     * The JID is matched raw or through `jid_map`, because the host names a
+     * chat by what its rows carry — the phone JID a LID chat resolves to —
+     * while the chat row itself may be keyed by the LID. The chat is resolved
+     * first so the message is found by a seek on `chat_row_id` rather than a
+     * walk of every message's key. Only type 1 rows answer: an id for a video
+     * or a document reads as not found rather than as some other file.
+     *
+     * Bind as `(jid, jid, keyId)`.
+     */
+    const val IMAGE_BY_KEY = """
+        SELECT cj.raw_string AS chat_jid,
+               COALESCE(c.archived, 0) AS archived,
+               mm.file_path
+        FROM message m
+        JOIN chat c ON c._id = m.chat_row_id
+        JOIN jid cj ON cj._id = c.jid_row_id
+        LEFT JOIN message_media mm ON mm.message_row_id = m._id
+        WHERE m.chat_row_id IN (
+                SELECT c2._id FROM chat c2
+                JOIN jid j2 ON j2._id = c2.jid_row_id
+                LEFT JOIN jid_map m2 ON m2.lid_row_id = c2.jid_row_id
+                LEFT JOIN jid p2 ON p2._id = m2.jid_row_id
+                WHERE j2.raw_string = ? OR p2.raw_string = ?)
+          AND m.key_id = ?
+          AND m.message_type = 1
+        LIMIT 1
+    """
+
+    /**
+     * Where WhatsApp keeps media, as uid 0 sees shared storage.
+     *
+     * `/data/media/0` is what `/storage/emulated/0` is mounted from, and it is
+     * there in the global mount namespace the root shell runs in, where the
+     * per-app `/storage` views are not. The first is the scoped-storage home
+     * WhatsApp moved to; the second is where older installs still keep it.
+     */
+    private val MEDIA_ROOTS = listOf(
+        "/data/media/0/Android/media/com.whatsapp/WhatsApp",
+        "/data/media/0/WhatsApp",
+    )
+
+    /** Spellings of shared storage an absolute `file_path` may start with. */
+    private val SHARED_STORAGE_PREFIXES = listOf(
+        "/storage/emulated/0/",
+        "/storage/self/primary/",
+        "/sdcard/",
+    )
+
+    /** [MEDIA_ROOTS] with symlinks resolved, once: the roots never move. */
+    private val canonicalRoots by lazy { MEDIA_ROOTS.map { File(it).canonicalPath + File.separator } }
+
+    /**
+     * The files a `message_media.file_path` may name, in the order to try
+     * them; empty when it names none this reader may open.
+     *
+     * Current WhatsApp stores the path relative to its media directory
+     * (`Media/WhatsApp Images/IMG-….jpg`); older rows carry an absolute
+     * shared-storage path. Either way a candidate has to land inside
+     * [MEDIA_ROOTS] once `..` and symlinks are resolved. The reader runs as
+     * uid 0, so a path that escaped them would be a read of anything on the
+     * device; the path is WhatsApp's, but it is still text out of a database.
+     */
+    fun mediaCandidates(filePath: String?): List<File> {
+        val path = filePath?.trim()?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        val candidates = if (path.startsWith("/")) {
+            val shared = SHARED_STORAGE_PREFIXES.firstOrNull { path.startsWith(it) }
+            listOf(if (shared != null) "/data/media/0/" + path.removePrefix(shared) else path)
+        } else {
+            MEDIA_ROOTS.map { "$it/$path" }
+        }
+        return candidates.map(::File).filter { file ->
+            val canonical = file.canonicalPath
+            canonicalRoots.any(canonical::startsWith)
+        }
+    }
+
+    /** The first of [mediaCandidates] that is on the phone, or null. */
+    fun mediaFile(filePath: String?): File? = mediaCandidates(filePath).firstOrNull { it.isFile }
 
     /**
      * The id the caller may advance its cursor to after a batch.
