@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum, auto
+from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from open_shrimp.events.types import Event
@@ -206,11 +207,19 @@ class ConversationRead:
 
 @dataclass(frozen=True)
 class FetchedImage:
-    """One image's bytes as the source sent them."""
+    """One image: a preview to look at, and the untouched file on disk.
+
+    ``data`` is the preview's bytes, small enough for a tool result.
+    ``original_path`` is the file exactly as the source holds it, staged on
+    the host; whoever receives this owns it and must move or delete it.
+    """
 
     image_id: str
     mime_type: str
     data: bytes
+    original_path: Path
+    original_mime_type: str
+    original_name: str | None
 
 
 @dataclass(frozen=True)

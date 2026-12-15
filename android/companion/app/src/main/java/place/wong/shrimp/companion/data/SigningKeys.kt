@@ -44,13 +44,17 @@ object SigningKeys {
 
     fun publicKeyBase64Url(): String = ensureKeyPair().public.encoded.base64Url()
 
-    fun sign(builder: Request.Builder, method: String, url: String, body: String, deviceId: String): Request.Builder {
+    fun sign(builder: Request.Builder, method: String, url: String, body: String, deviceId: String): Request.Builder =
+        sign(builder, method, url, body.toByteArray(StandardCharsets.UTF_8), deviceId)
+
+    /** [sign] for a body that is bytes rather than text, such as a file upload. */
+    fun sign(builder: Request.Builder, method: String, url: String, body: ByteArray, deviceId: String): Request.Builder {
         val timestamp = (System.currentTimeMillis() / 1000).toString()
         val nonce = UUID.randomUUID().toString()
         val httpUrl = url.toHttpUrl()
         val path = httpUrl.encodedPath + if (httpUrl.encodedQuery != null) "?${httpUrl.encodedQuery}" else ""
         val bodyHash = MessageDigest.getInstance("SHA-256")
-            .digest(body.toByteArray(StandardCharsets.UTF_8))
+            .digest(body)
             .base64Url()
         val payload = listOf(method.uppercase(), path, timestamp, nonce, bodyHash).joinToString("\n")
         val signature = Signature.getInstance("SHA256withECDSA").run {

@@ -1,8 +1,11 @@
 """Tests for the WhatsApp event source adapter."""
 
+from pathlib import Path
+
 import pytest
 
 from open_shrimp.config import EventSourceConfig
+from open_shrimp.conversation_reads import StagedOriginal
 from open_shrimp.events.base import (
     Delivery,
     DeliveryOutcome,
@@ -428,7 +431,12 @@ async def test_read_images_maps_the_phone_answer():
     async def channel(spec: dict) -> dict:
         specs.append(spec)
         return {
-            "images": [{"id": "A", "mime_type": "image/jpeg", "data": b"\xff\xd8\xff"}],
+            "images": [{
+                "id": "A", "mime_type": "image/jpeg", "data": b"\xff\xd8\xff",
+                "original": StagedOriginal(
+                    path=Path("/staged/a"), mime_type="image/png", name="IMG-1.png",
+                ),
+            }],
             "missing": [{"id": "B", "reason": "not_found"}],
         }
 
@@ -439,5 +447,8 @@ async def test_read_images_maps_the_phone_answer():
     assert specs[0]["message_ids"] == ["A", "B"]
     assert [image.image_id for image in read.images] == ["A"]
     assert read.images[0].data == b"\xff\xd8\xff"
+    assert read.images[0].original_path == Path("/staged/a")
+    assert read.images[0].original_mime_type == "image/png"
+    assert read.images[0].original_name == "IMG-1.png"
     assert "no image message" in read.missing["B"]
 

@@ -26,6 +26,10 @@ data class WhatsAppImage(
     val archived: Boolean,
     /** The file's length in bytes when [state] is [FOUND], else 0. */
     val size: Long,
+    /** `message_media.mime_type`, what the original is uploaded as; null when unknown. */
+    val mimeType: String?,
+    /** The file's own name, such as `IMG-20261201-WA0004.jpg`; null when there is no file. */
+    val fileName: String?,
 ) : Parcelable {
     companion object {
         const val FOUND = 0

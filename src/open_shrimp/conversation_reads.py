@@ -15,6 +15,13 @@ One read, end to end:
 3. ``POST /api/reads/{id}`` from the claimant carries the result or
    ``{error: ...}`` and resolves the waiting call.
 
+An image read adds a step before 3: the claimant uploads each image's
+original file, untouched, to ``POST /api/reads/{id}/originals/{image_id}``.
+The JSON answer then carries only small previews, and is accepted only once
+every image it names has its original staged.  Staged originals are the
+caller's to move once the read returns; any the answer does not name, and all
+of them when the read fails, are deleted here.
+
 Two deadlines, and they expire separately.  The claim deadline runs from
 creation to the GET, so a phone that is off fails in seconds.  The result
 deadline runs from the claim to the POST and is sized for a cold snapshot of
@@ -31,8 +38,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import mimetypes
+import re
 import secrets
+import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import aiosqlite
@@ -57,6 +68,10 @@ logger = logging.getLogger(__name__)
 
 CLAIM_TIMEOUT_SECONDS = 30.0
 RESULT_TIMEOUT_SECONDS = 90.0
+# An image read also uploads up to four original files from a phone on a
+# mobile link.  Still inside the three minutes Android gives the phone's
+# short foreground service, counted from the push.
+IMAGES_RESULT_TIMEOUT_SECONDS = 140.0
 
 # What the phone may answer instead of a result, and what the agent is told.
 _PHONE_ERRORS: dict[str, str] = {
@@ -71,6 +86,24 @@ _MAX_DETAIL_CHARS = 300
 _MAX_IMAGE_BYTES = 1024 * 1024
 _JPEG_MAGIC = b"\xff\xd8\xff"
 
+# One original file.  Matches the largest file the companion will read.
+MAX_ORIGINAL_BYTES = 32 * 1024 * 1024
+
+# Where originals wait between their upload and the tool that moves them.
+ORIGINALS_DIR = Path(tempfile.gettempdir()) / "openshrimp_read_originals"
+
+# A filename as the phone may name an original; anything else is dropped.
+_SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+@dataclass(frozen=True)
+class StagedOriginal:
+    """An image's untouched file, staged on the host."""
+
+    path: Path
+    mime_type: str
+    name: str | None
+
 
 @dataclass
 class _PendingRead:
@@ -78,6 +111,7 @@ class _PendingRead:
     result: asyncio.Future[dict[str, Any]]
     claimed: asyncio.Event = field(default_factory=asyncio.Event)
     claimed_by: str | None = None
+    originals: dict[str, StagedOriginal] = field(default_factory=dict)
 
 
 _pending: dict[str, _PendingRead] = {}
@@ -132,14 +166,23 @@ async def request_read(
     db: aiosqlite.Connection,
     push_sender: Any,
     claim_timeout: float = CLAIM_TIMEOUT_SECONDS,
-    result_timeout: float = RESULT_TIMEOUT_SECONDS,
+    result_timeout: float | None = None,
 ) -> dict[str, Any]:
     """Send *spec* to the phone and return its validated result body.
 
     Raises ``ReadUnavailable`` for every failure: no device, push not
     configured or rejected, no claim inside *claim_timeout*, no result inside
     *result_timeout* of the claim, or an error answer from the phone.
+    *result_timeout* defaults by op, longer for an image read.
+
+    An image read's result carries each image's :class:`StagedOriginal`,
+    which the caller then owns.
     """
+    if result_timeout is None:
+        result_timeout = (
+            IMAGES_RESULT_TIMEOUT_SECONDS if spec["op"] == "images"
+            else RESULT_TIMEOUT_SECONDS
+        )
     loop = asyncio.get_running_loop()
     request_id = secrets.token_urlsafe(24)
     pending = _PendingRead(spec=spec, result=loop.create_future())
@@ -168,9 +211,26 @@ async def request_read(
         _pending.pop(request_id, None)
         if not pending.result.done():
             pending.result.cancel()
+        _discard_unclaimed_originals(pending)
     if "error" in body:
         raise _phone_error(body)
     return body
+
+
+def _discard_unclaimed_originals(pending: _PendingRead) -> None:
+    """Delete every staged original the read's result does not hand on."""
+    delivered = (
+        pending.result.done()
+        and not pending.result.cancelled()
+        and pending.result.exception() is None
+    )
+    kept = {
+        image["original"].path
+        for image in (pending.result.result().get("images", []) if delivered else [])
+    }
+    for original in pending.originals.values():
+        if original.path not in kept:
+            original.path.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -218,13 +278,19 @@ def _validated_list(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, Any
     return {"chats": chats, "omitted": omitted}
 
 
-def _validated_images(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
-    """The images answer, with each image's base64 decoded to bytes.
+def _validated_images(
+    spec: dict[str, Any],
+    body: dict[str, Any],
+    originals: dict[str, StagedOriginal],
+) -> dict[str, Any]:
+    """The images answer, each preview's base64 decoded to bytes and each
+    image joined to its staged original.
 
     Every requested id must be answered exactly once, as an image or as a
-    missing one, so the agent hears about each id it asked for.  The phone
-    re-encodes every image, so anything but a JPEG under the size cap is a
-    phone that is not running this contract.
+    missing one, so the agent hears about each id it asked for, and every
+    image must have its original uploaded first.  The phone re-encodes each
+    preview, so anything but a JPEG under the size cap is a phone that is not
+    running this contract.
     """
     images = body.get("images")
     missing = body.get("missing")
@@ -246,8 +312,14 @@ def _validated_images(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, A
             raise AuthError(
                 400, f"images[].data must be a JPEG of at most {_MAX_IMAGE_BYTES} bytes",
             )
+        original = originals.get(image["id"])
+        if original is None:
+            raise AuthError(400, f"image {image['id']!r} has no uploaded original")
         answered.append(image["id"])
-        decoded.append({"id": image["id"], "mime_type": "image/jpeg", "data": data})
+        decoded.append({
+            "id": image["id"], "mime_type": "image/jpeg", "data": data,
+            "original": original,
+        })
     for item in missing:
         if not isinstance(item, dict) or not isinstance(item.get("id"), str):
             raise AuthError(400, "each missing entry must be a mapping with a string 'id'")
@@ -264,7 +336,11 @@ def _validated_images(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, A
     }
 
 
-def _validated_result(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+def _validated_result(
+    spec: dict[str, Any],
+    body: dict[str, Any],
+    originals: dict[str, StagedOriginal],
+) -> dict[str, Any]:
     """The result in *body* for *spec*, or raise ``AuthError`` saying why not.
 
     A read's ``chat.jid`` is not compared with the requested id.  The phone
@@ -278,7 +354,7 @@ def _validated_result(spec: dict[str, Any], body: dict[str, Any]) -> dict[str, A
     if spec["op"] == "list":
         return _validated_list(spec, body)
     if spec["op"] == "images":
-        return _validated_images(spec, body)
+        return _validated_images(spec, body, originals)
     return _validated_handover(body)
 
 
@@ -324,10 +400,55 @@ async def post_read_endpoint(request: Request) -> JSONResponse:
         if pending.claimed_by != device["device_id"]:
             raise AuthError(409, "read request is not claimed by this device")
         body = await read_json_body(request)
-        result = _validated_result(pending.spec, body)
+        result = _validated_result(pending.spec, body, pending.originals)
     except AuthError as e:
         return JSONResponse({"error": e.message}, status_code=e.status_code)
     pending.result.set_result(result)
+    return JSONResponse({})
+
+
+async def post_original_endpoint(request: Request) -> JSONResponse:
+    """POST /api/reads/{request_id}/originals/{image_id} — one image's file.
+
+    The body is the file's raw bytes.  Its MIME type and name ride in the
+    query string, which the request signature covers; a header would not be.
+    A second upload for the same id replaces the first, so a phone that lost
+    the response can send it again.
+    """
+    try:
+        reject_oversized_body(request, MAX_ORIGINAL_BYTES)
+        device = await authenticate_android_request(request)
+        pending = _live(request.path_params["request_id"])
+        if pending.claimed_by != device["device_id"]:
+            raise AuthError(409, "read request is not claimed by this device")
+        image_id = request.path_params["image_id"]
+        if pending.spec["op"] != "images" or image_id not in pending.spec["message_ids"]:
+            raise AuthError(400, "this read did not ask for that image")
+        mime_type = request.query_params.get("mime", "")
+        if not mime_type.startswith("image/") or "/" in mime_type[len("image/"):]:
+            raise AuthError(400, "mime must be an image/* type")
+        name = request.query_params.get("name")
+        if name is not None and not _SAFE_NAME.fullmatch(name):
+            name = None
+        # Authentication already buffered the body to hash it.
+        data = await request.body()
+        if not data or len(data) > MAX_ORIGINAL_BYTES:
+            raise AuthError(400, f"an original is 1 to {MAX_ORIGINAL_BYTES} bytes")
+    except AuthError as e:
+        return JSONResponse({"error": e.message}, status_code=e.status_code)
+
+    ORIGINALS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    suffix = Path(name).suffix if name else (mimetypes.guess_extension(mime_type) or "")
+    path = ORIGINALS_DIR / f"{secrets.token_hex(16)}{suffix}"
+    await asyncio.to_thread(path.write_bytes, data)
+    previous = pending.originals.get(image_id)
+    pending.originals[image_id] = StagedOriginal(path=path, mime_type=mime_type, name=name)
+    if previous is not None:
+        previous.path.unlink(missing_ok=True)
+    if pending.result.done():
+        # The read ended while the file was being written.
+        path.unlink(missing_ok=True)
+        return JSONResponse({"error": "read request is unknown or expired"}, status_code=410)
     return JSONResponse({})
 
 
@@ -335,4 +456,9 @@ def create_read_routes() -> list[Route]:
     return [
         Route("/api/reads/{request_id}", get_read_endpoint, methods=["GET"]),
         Route("/api/reads/{request_id}", post_read_endpoint, methods=["POST"]),
+        Route(
+            "/api/reads/{request_id}/originals/{image_id}",
+            post_original_endpoint,
+            methods=["POST"],
+        ),
     ]

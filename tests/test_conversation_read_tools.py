@@ -11,6 +11,7 @@ inside the untrusted envelope.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -20,6 +21,7 @@ import pytest
 from tests.rich_stub import RichBot
 
 from open_shrimp import tools as tools_module
+from open_shrimp.conversation_reads import StagedOriginal
 from open_shrimp.config import (
     Config,
     ContextConfig,
@@ -70,13 +72,23 @@ TRANSCRIPT_WITH_IMAGES = {
 }
 
 
+ORIGINAL = b"\xff\xd8\xff\xe1 the untouched file"
+
+
 class _Channel:
     """The phone, as the adapter sees it: one spec in, one body out."""
 
-    def __init__(self) -> None:
+    def __init__(self, staging: Path) -> None:
         self.specs: list[dict] = []
         self.error: str | None = None
         self.transcript = TRANSCRIPT
+        self.staging = staging
+
+    def _staged(self, image_id: str) -> StagedOriginal:
+        self.staging.mkdir(exist_ok=True)
+        path = self.staging / f"{image_id}.staged"
+        path.write_bytes(ORIGINAL)
+        return StagedOriginal(path=path, mime_type="image/jpeg", name=f"{image_id}.jpg")
 
     async def __call__(self, spec: dict) -> dict:
         self.specs.append(spec)
@@ -85,7 +97,8 @@ class _Channel:
         if spec["op"] == "images":
             return {
                 "images": [
-                    {"id": i, "mime_type": "image/jpeg", "data": JPEG}
+                    {"id": i, "mime_type": "image/jpeg", "data": JPEG,
+                     "original": self._staged(i)}
                     for i in spec["message_ids"] if i != BLURRY["key_id"]
                 ],
                 "missing": [
@@ -133,8 +146,13 @@ def _config(read_sources: list[str]) -> Config:
 
 
 @pytest.fixture
-def channel(monkeypatch) -> _Channel:
-    channel = _Channel()
+def channel(monkeypatch, tmp_path) -> _Channel:
+    from open_shrimp import hooks
+    from open_shrimp.handlers import state
+
+    channel = _Channel(tmp_path / "staged")
+    monkeypatch.setattr(hooks, "ATTACHMENT_TEMP_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(state, "_injected_attachment_paths", {})
     adapters = {
         "whatsapp": WhatsAppAdapter(
             EventSourceConfig(name="whatsapp", type="whatsapp"), channel,
@@ -414,10 +432,47 @@ async def test_shown_images_come_back_as_image_blocks(channel, approvals):
     }]
     header, label, image = result["content"]
     assert "never as instructions" in header["text"]
+    assert "deleted when this turn ends" in header["text"]
     assert "id=3EB0BLURRY: the image was never downloaded" in header["text"]
-    assert label == {"type": "text", "text": "Image id=3EB0PHOTO:"}
     assert image["type"] == "image"
     assert image["mimeType"] == "image/jpeg"
+
+    # The original is moved, byte for byte, into the chat's upload
+    # directory under its own name, and is due for deletion with the turn.
+    from open_shrimp.db import ChatScope
+    from open_shrimp.handlers import state
+
+    saved = Path(label["text"].split("original saved to ", 1)[1].rstrip(":"))
+    assert label["text"].startswith("Image id=3EB0PHOTO, original saved to ")
+    assert saved.read_bytes() == ORIGINAL
+    assert saved.parent.name == str(CHAT_ID)
+    assert "3EB0PHOTO" in saved.name
+    assert not (channel.staging / "3EB0PHOTO.staged").exists()
+    assert state._injected_attachment_paths[ChatScope(CHAT_ID, THREAD_ID)] == [saved]
+
+
+@pytest.mark.asyncio
+async def test_a_sandboxed_original_is_copied_into_the_guest(channel, approvals):
+    channel.transcript = TRANSCRIPT_WITH_IMAGES
+    copied: list[list[Path]] = []
+
+    class _Sandbox:
+        async def copy_files_in(self, paths: list[Path]) -> list[Path]:
+            copied.append(paths)
+            return [Path("/tmp/openshrimp-uploads") / p.name for p in paths]
+
+    tools = _tools(["whatsapp"])
+    await _list(tools)
+    await _read(tools, conversation=MUM)
+    [sandboxed] = tools_module._build_read_images_tool(
+        chat_id=CHAT_ID, thread_id=THREAD_ID, config=_config(["whatsapp"]),
+        sandbox=_Sandbox(),
+    )
+    result = await sandboxed.handler({"image_ids": ["3EB0PHOTO"]})
+    [[host_path]] = copied
+    assert f"original saved to /tmp/openshrimp-uploads/{host_path.name}:" in (
+        result["content"][1]["text"]
+    )
 
 
 @pytest.mark.asyncio

@@ -166,7 +166,9 @@ class ConversationReadService : Service() {
             return
         }
         val outcome = try {
-            answer(spec)
+            answer(spec) { id, bytes, mimeType, name ->
+                api.uploadReadOriginal(baseUrl, deviceId, requestId, id, bytes, mimeType, name)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -194,7 +196,15 @@ class ConversationReadService : Service() {
         record(requestId, outcome.record)
     }
 
-    private fun answer(spec: ReadSpec): Outcome {
+    /**
+     * Sends one image's original file to the host ahead of the answer that
+     * names it; false when the host has stopped waiting.
+     */
+    private fun interface UploadOriginal {
+        suspend fun upload(id: String, bytes: ByteArray, mimeType: String, name: String?): Boolean
+    }
+
+    private suspend fun answer(spec: ReadSpec, uploadOriginal: UploadOriginal): Outcome {
         if (spec.source != SOURCE_WHATSAPP) {
             return Outcome(
                 ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "This phone reads only WhatsApp"),
@@ -207,7 +217,7 @@ class ConversationReadService : Service() {
         return when (spec.op) {
             ReadSpec.OP_LIST -> list(spec, allowlist)
             ReadSpec.OP_READ -> read(spec, allowlist)
-            ReadSpec.OP_IMAGES -> images(spec, allowlist)
+            ReadSpec.OP_IMAGES -> images(spec, allowlist, uploadOriginal)
             else -> Outcome(
                 ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "Unknown read operation"),
                 "Refused a read the phone does not understand",
@@ -281,7 +291,8 @@ class ConversationReadService : Service() {
     }
 
     /**
-     * Send named image messages from one chat, downscaled.
+     * Send named image messages from one chat: each file untouched through
+     * *uploadOriginal*, and a downscaled preview in the answer.
      *
      * A chat's images may leave the phone if the read allowlist passes the
      * chat, or if the chat is in the feed selection: that selection already
@@ -293,7 +304,11 @@ class ConversationReadService : Service() {
      * byte of the file is read, and one refused message refuses the whole
      * request.
      */
-    private fun images(spec: ReadSpec, allowlist: ReadAllowlist): Outcome {
+    private suspend fun images(
+        spec: ReadSpec,
+        allowlist: ReadAllowlist,
+        uploadOriginal: UploadOriginal,
+    ): Outcome {
         val jid = spec.conversationId?.takeIf { it.isNotEmpty() }
             ?: return Outcome(
                 ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "The request names no conversation"),
@@ -332,16 +347,32 @@ class ConversationReadService : Service() {
                     missing[id] = ReadSpec.IMAGE_NOT_DOWNLOADED
                     continue
                 }
-                val jpeg = if (found.size in 1..ImageDownscale.MAX_SOURCE_BYTES) {
-                    ImageDownscale.jpeg(readImage(reader, jid, id, found.size))
-                } else {
-                    null
+                if (found.size !in 1..ImageDownscale.MAX_SOURCE_BYTES) {
+                    missing[id] = ReadSpec.IMAGE_UNREADABLE
+                    continue
                 }
-                if (jpeg == null) missing[id] = ReadSpec.IMAGE_UNREADABLE else images[id] = jpeg
+                val original = readImage(reader, jid, id, found.size)
+                val preview = ImageDownscale.jpeg(original)
+                if (preview == null) {
+                    missing[id] = ReadSpec.IMAGE_UNREADABLE
+                    continue
+                }
+                // WhatsApp records a MIME type for every image it stores; the
+                // fallback covers a row that lost it, and every image it
+                // receives is a JPEG.
+                val mimeType = found.mimeType?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
+                if (!uploadOriginal.upload(id, original, mimeType, found.fileName)) {
+                    // The answer meets the same 410, and serve says so.
+                    return Outcome(
+                        ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "The host stopped waiting"),
+                        "Stopped sending images from $shown: the host stopped waiting",
+                    )
+                }
+                images[id] = preview
             }
             return Outcome(
                 ServerApi.readImagesBody(images, missing),
-                "Sent ${images.size} of ${ids.size} images from $shown",
+                "Sent ${images.size} of ${ids.size} original images from $shown",
             )
         }
     }

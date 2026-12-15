@@ -379,11 +379,11 @@ class WhatsAppReaderService : RootService() {
         @Synchronized
         override fun image(jid: String?, keyId: String?): WhatsAppImage {
             val row = imageRow(jid, keyId)
-                ?: return WhatsAppImage(WhatsAppImage.NOT_FOUND, null, false, 0)
+                ?: return WhatsAppImage(WhatsAppImage.NOT_FOUND, null, false, 0, null, null)
             val file = row.file
-                ?: return WhatsAppImage(WhatsAppImage.NOT_DOWNLOADED, row.chatJid, row.archived, 0)
+                ?: return WhatsAppImage(WhatsAppImage.NOT_DOWNLOADED, row.chatJid, row.archived, 0, row.mimeType, null)
             lastImage = Triple(jid.orEmpty(), keyId.orEmpty(), file)
-            return WhatsAppImage(WhatsAppImage.FOUND, row.chatJid, row.archived, file.length())
+            return WhatsAppImage(WhatsAppImage.FOUND, row.chatJid, row.archived, file.length(), row.mimeType, file.name)
         }
 
         /**
@@ -424,6 +424,7 @@ class WhatsAppReaderService : RootService() {
                         chatJid = c.getString(c.getColumnIndexOrThrow("chat_jid")),
                         archived = c.getInt(c.getColumnIndexOrThrow("archived")) != 0,
                         file = WhatsAppQuery.mediaFile(c.getString(c.getColumnIndexOrThrow("file_path"))),
+                        mimeType = c.getString(c.getColumnIndexOrThrow("mime_type")),
                     )
                 }
             }
@@ -876,7 +877,12 @@ class WhatsAppReaderService : RootService() {
     )
 
     /** An image message, the chat it is in, and its file if the phone has it. */
-    private data class ImageRow(val chatJid: String?, val archived: Boolean, val file: File?)
+    private data class ImageRow(
+        val chatJid: String?,
+        val archived: Boolean,
+        val file: File?,
+        val mimeType: String?,
+    )
 
     /**
      * Column indices for a message query, resolved once per query.

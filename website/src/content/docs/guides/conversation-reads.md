@@ -47,7 +47,11 @@ Until you answer the card, nothing is sent to the phone. A [scheduled task](/gui
 
 ## Images
 
-A photo in a chat reaches the agent as a placeholder line such as `[image id=3EB0C7A1F2] the menu`, with its caption. To see the photo itself, the agent passes the id to `read_images`, and the phone sends that image, downscaled to 1568 pixels on its long side, at most four per call. Photos in a WhatsApp feed event work the same way: `read_inbound_event` lists the event's image ids.
+A photo in a chat reaches the agent as a placeholder line such as `[image id=3EB0C7A1F2] the menu`, with its caption. To get the photo itself, the agent passes the id to `read_images`, at most four per call. Photos in a WhatsApp feed event work the same way: `read_inbound_event` lists the event's image ids.
+
+For each photo, the phone sends two things. The agent looks at a preview downscaled to 1568 pixels on its long side. The original file arrives unchanged, byte for byte, and is saved where the agent can work with it, for instance to upload it to Google Photos. It lands in the chat's upload folder, or inside the VM for a sandboxed context, and is deleted when the turn ends, like a photo you send the bot yourself. Ask for the upload in the same message as the read.
+
+"Original" means the file WhatsApp kept on your phone. WhatsApp recompresses a photo sent at standard quality, and strips its location and camera details, before you receive it. Only a photo sent in HD arrives close to the sender's full quality. Files over 32 MB are not sent.
 
 `read_images` has no approval card of its own. It only accepts ids that an allowed read or a picked-up event already showed in the same topic, so the photo belongs to a message the agent has already been given. The phone checks again before sending: the chat must pass the read allowlist below, or be one of the chats you picked for the feed.
 

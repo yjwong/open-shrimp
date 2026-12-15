@@ -417,8 +417,9 @@ def should_ingest(row: dict) -> bool:
 # names the service rather than whatever the operator called the source.
 READ_SOURCE = "whatsapp"
 
-# Images one phone answer may carry.  The phone downscales each to a JPEG of
-# at most 512 KB, so four fit the 4 MB answer body with base64's third added.
+# Images one phone answer may carry.  Each preview is a JPEG of at most
+# 512 KB, so four fit the 4 MB answer body with base64's third added; the
+# originals travel separately, one upload each.
 MAX_IMAGES_PER_READ = 4
 
 # Why the phone could not produce one image, keyed by the code it answers with.
@@ -636,6 +637,9 @@ class WhatsAppAdapter:
                     image_id=image["id"],
                     mime_type=image["mime_type"],
                     data=image["data"],
+                    original_path=image["original"].path,
+                    original_mime_type=image["original"].mime_type,
+                    original_name=image["original"].name,
                 )
                 for image in body["images"]
             ],

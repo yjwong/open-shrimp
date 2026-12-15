@@ -111,6 +111,19 @@ class _Phone:
         path = f"/api/reads/{request_id}"
         return await self.client.get(path, headers=self._headers("GET", path, b""))
 
+    async def upload(
+        self, request_id: str, image_id: str, data: bytes,
+        mime: str = "image/jpeg", name: str | None = "IMG-20261201-WA0004.jpg",
+    ) -> httpx.Response:
+        path = f"/api/reads/{request_id}/originals/{image_id}?mime={mime}"
+        if name is not None:
+            path += f"&name={name}"
+        return await self.client.post(
+            path,
+            content=data,
+            headers={"content-type": mime, **self._headers("POST", path, data)},
+        )
+
     async def post(self, request_id: str, body: Any) -> httpx.Response:
         path = f"/api/reads/{request_id}"
         raw = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -375,6 +388,7 @@ async def test_malformed_answer_is_400_and_leaves_the_request_open(rig, spec, bo
 # --- images ----------------------------------------------------------------------
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+ORIGINAL = b"\xff\xd8\xff\xe1" + bytes(range(256)) * 64
 IMAGES_SPEC = {
     "source": "whatsapp",
     "op": "images",
@@ -393,16 +407,113 @@ IMAGES_RESULT = {
 }
 
 
-@pytest.mark.asyncio
-async def test_images_round_trip_decodes_the_jpeg(rig):
+@pytest.fixture
+def originals_dir(tmp_path, monkeypatch) -> Path:
+    staged = tmp_path / "originals"
+    monkeypatch.setattr(conversation_reads, "ORIGINALS_DIR", staged)
+    return staged
+
+
+async def _claimed_images(rig) -> tuple[asyncio.Task, str]:
     task, request_id = await _started(rig, IMAGES_SPEC)
+    assert (await rig.pixel.get(request_id)).status_code == 200
+    return task, request_id
+
+
+@pytest.mark.asyncio
+async def test_images_round_trip_hands_on_the_untouched_original(rig, originals_dir):
+    task, request_id = await _claimed_images(rig)
     got = await rig.pixel.get(request_id)
     assert got.json()["message_ids"] == ["3EB0AA", "3EB0BB"]
+
+    assert (await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)).status_code == 200
     assert (await rig.pixel.post(request_id, IMAGES_RESULT)).status_code == 200
-    assert await task == {
-        "images": [{"id": "3EB0AA", "mime_type": "image/jpeg", "data": JPEG}],
-        "missing": [{"id": "3EB0BB", "reason": "not_downloaded"}],
-    }
+    result = await task
+
+    [image] = result["images"]
+    assert image["data"] == JPEG
+    original = image["original"]
+    assert original.path.read_bytes() == ORIGINAL
+    assert original.mime_type == "image/jpeg"
+    assert original.name == "IMG-20261201-WA0004.jpg"
+    assert result["missing"] == [{"id": "3EB0BB", "reason": "not_downloaded"}]
+
+
+@pytest.mark.asyncio
+async def test_answer_naming_an_image_without_its_original_is_400(rig, originals_dir):
+    task, request_id = await _claimed_images(rig)
+    response = await rig.pixel.post(request_id, IMAGES_RESULT)
+    assert response.status_code == 400
+    assert "original" in response.json()["error"]
+    assert not task.done()
+    task.cancel()
+
+
+@pytest.mark.parametrize(
+    ("image_id", "mime"),
+    [("3EB0CC", "image/jpeg"), ("3EB0AA", "text/html"), ("3EB0AA", "image/../x")],
+)
+@pytest.mark.asyncio
+async def test_original_outside_the_spec_or_not_an_image_is_400(
+    rig, originals_dir, image_id, mime,
+):
+    task, request_id = await _claimed_images(rig)
+    response = await rig.pixel.upload(request_id, image_id, ORIGINAL, mime=mime)
+    assert response.status_code == 400
+    assert not originals_dir.exists() or not any(originals_dir.iterdir())
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_unsafe_original_name_is_dropped(rig, originals_dir):
+    task, request_id = await _claimed_images(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL, name="..%2F..%2Fetc%2Fpasswd")
+    await rig.pixel.post(request_id, IMAGES_RESULT)
+    original = (await task)["images"][0]["original"]
+    assert original.name is None
+    assert original.path.parent == originals_dir
+
+
+@pytest.mark.asyncio
+async def test_original_from_another_device_is_409(rig, originals_dir):
+    task, request_id = await _claimed_images(rig)
+    response = await rig.tablet.upload(request_id, "3EB0AA", ORIGINAL)
+    assert response.status_code == 409
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_originals_of_a_failed_read_are_deleted(rig, originals_dir):
+    task, request_id = await _started(
+        rig, IMAGES_SPEC, claim_timeout=5, result_timeout=0.3,
+    )
+    await rig.pixel.get(request_id)
+    assert (await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)).status_code == 200
+    assert len(list(originals_dir.iterdir())) == 1
+    with pytest.raises(ReadUnavailable):
+        await asyncio.wait_for(task, 2)
+    assert list(originals_dir.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_an_original_the_answer_does_not_name_is_deleted(rig, originals_dir):
+    task, request_id = await _claimed_images(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)
+    await rig.pixel.upload(request_id, "3EB0BB", ORIGINAL)
+    await rig.pixel.post(request_id, IMAGES_RESULT)
+    kept = (await task)["images"][0]["original"].path
+    assert list(originals_dir.iterdir()) == [kept]
+
+
+@pytest.mark.asyncio
+async def test_re_uploaded_original_replaces_the_first(rig, originals_dir):
+    task, request_id = await _claimed_images(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", b"\xff\xd8\xff first")
+    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)
+    await rig.pixel.post(request_id, IMAGES_RESULT)
+    kept = (await task)["images"][0]["original"].path
+    assert kept.read_bytes() == ORIGINAL
+    assert list(originals_dir.iterdir()) == [kept]
 
 
 def _image(**overrides: Any) -> dict:
@@ -429,9 +540,9 @@ def _image(**overrides: Any) -> dict:
     ],
 )
 @pytest.mark.asyncio
-async def test_malformed_images_answer_is_400(rig, body):
-    task, request_id = await _started(rig, IMAGES_SPEC)
-    await rig.pixel.get(request_id)
+async def test_malformed_images_answer_is_400(rig, originals_dir, body):
+    task, request_id = await _claimed_images(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)
     assert (await rig.pixel.post(request_id, body)).status_code == 400
     assert not task.done()
     assert (await rig.pixel.post(request_id, IMAGES_RESULT)).status_code == 200

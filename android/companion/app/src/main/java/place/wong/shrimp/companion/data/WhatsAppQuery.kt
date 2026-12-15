@@ -317,7 +317,7 @@ object WhatsAppQuery {
     const val IMAGE_BY_KEY = """
         SELECT cj.raw_string AS chat_jid,
                COALESCE(c.archived, 0) AS archived,
-               mm.file_path
+               mm.file_path, mm.mime_type
         FROM message m
         JOIN chat c ON c._id = m.chat_row_id
         JOIN jid cj ON cj._id = c.jid_row_id

@@ -438,6 +438,39 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
     }
 
     /**
+     * Upload one image's untouched file for a claimed image read, before the
+     * answer that names it. *mimeType* and *name* go in the query string,
+     * which the signature covers. Returns false when the host has given up on
+     * the request (409 or 410); other failures throw.
+     */
+    suspend fun uploadReadOriginal(
+        baseUrl: String,
+        deviceId: String,
+        requestId: String,
+        imageId: String,
+        bytes: ByteArray,
+        mimeType: String,
+        name: String?,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val url = buildString {
+            append("$baseUrl/api/reads/${urlEncode(requestId)}/originals/${urlEncode(imageId)}")
+            append("?mime=${urlEncode(mimeType)}")
+            if (name != null) append("&name=${urlEncode(name)}")
+        }
+        val request = SigningKeys.sign(Request.Builder().url(url), "POST", url, bytes, deviceId)
+            .post(bytes.toRequestBody(mimeType.toMediaType()))
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (response.code == 409 || response.code == 410) return@withContext false
+            val text = response.body?.string().orEmpty()
+            check(response.isSuccessful) {
+                "Image upload failed: ${hostError(text) ?: "HTTP ${response.code} $text"}"
+            }
+            true
+        }
+    }
+
+    /**
      * Push one LinkedIn thread, and say where its card landed.
      *
      * The same shape as [sendWhatsAppHandover] and for the same reasons:
