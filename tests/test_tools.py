@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -220,6 +221,43 @@ async def test_send_file_happy_path() -> None:
         assert bot.send_document.await_count == 1
     finally:
         os.unlink(path)
+
+
+@pytest.mark.asyncio
+async def test_send_file_sends_the_host_copy_of_a_sandbox_path(
+    tmp_path, monkeypatch,
+) -> None:
+    """A path the agent was handed inside its sandbox does not exist on the
+    host, where send_file runs; the host file it was copied from does."""
+    from open_shrimp.db import ChatScope
+    from open_shrimp.handlers import state
+
+    monkeypatch.setattr(state, "_guest_copies", {})
+
+    class _Sandbox:
+        async def copy_files_in(self, paths: list) -> list:
+            return [Path("/tmp/openshrimp-uploads") / p.name for p in paths]
+
+    host_file = tmp_path / "IMG-20261215-WA0022.jpg"
+    host_file.write_bytes(b"photo")
+    [guest] = await state.copy_into_sandbox(ChatScope(1, 7), _Sandbox(), [host_file])
+    assert guest == Path("/tmp/openshrimp-uploads/IMG-20261215-WA0022.jpg")
+
+    bot = MagicMock()
+    bot.send_document = AsyncMock()
+    send_file = _by_name(
+        create_openshrimp_tools(bot=bot, chat_id=1, thread_id=7)
+    )["send_file"].handler
+    r = await send_file({"file_path": str(guest), "type": "document"})
+    assert "is_error" not in r
+    assert bot.send_document.await_count == 1
+
+    # Another topic's copy is not this topic's to send.
+    other = _by_name(
+        create_openshrimp_tools(bot=bot, chat_id=1, thread_id=8)
+    )["send_file"].handler
+    r = await other({"file_path": str(guest)})
+    assert r["is_error"] is True
 
 
 def _button_config() -> MagicMock:

@@ -1373,7 +1373,7 @@ async def _deliver_outbox(
     """
     from open_shrimp.agent import save_attachments
     from open_shrimp.db import ChatScope
-    from open_shrimp.handlers.state import track_turn_attachments
+    from open_shrimp.handlers.state import copy_into_sandbox, track_turn_attachments
 
     collected, skipped = await asyncio.to_thread(_collect_outbox, outbox)
     lines: list[str] = []
@@ -1381,12 +1381,9 @@ async def _deliver_outbox(
         saved = await asyncio.to_thread(
             save_attachments, [att for _, att in collected], chat_id,
         )
-        track_turn_attachments(
-            ChatScope(chat_id=chat_id, thread_id=thread_id), saved,
-        )
-        paths = saved
-        if caller_sandbox is not None:
-            paths = await caller_sandbox.copy_files_in(saved)
+        scope = ChatScope(chat_id=chat_id, thread_id=thread_id)
+        track_turn_attachments(scope, saved)
+        paths = await copy_into_sandbox(scope, caller_sandbox, saved)
         lines.append("Files it returned:")
         lines.extend(
             f"- {rel} -> {path}"

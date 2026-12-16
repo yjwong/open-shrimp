@@ -147,6 +147,41 @@ def track_turn_attachments(scope: ChatScope, paths: list[Path]) -> None:
     """Delete *paths* when *scope*'s running agent task ends."""
     _injected_attachment_paths.setdefault(scope, []).extend(paths)
 
+
+# Per scope: sandbox path -> the host file it was copied from.
+_guest_copies: dict[ChatScope, dict[str, Path]] = {}
+
+
+async def copy_into_sandbox(
+    scope: ChatScope, sandbox: Any | None, host_paths: list[Path],
+) -> list[Path]:
+    """The paths the agent sees *host_paths* at: copied into *sandbox* if
+    there is one, else unchanged.
+
+    Each copy is remembered for *scope* until the turn ends.  send_file runs
+    on the host, where a guest path cannot be opened, and finds the host
+    copy through :func:`host_copy_of`.
+    """
+    if sandbox is None:
+        return host_paths
+    guest_paths = await sandbox.copy_files_in(host_paths)
+    _guest_copies.setdefault(scope, {}).update(
+        zip(map(str, guest_paths), host_paths)
+    )
+    return guest_paths
+
+
+def host_copy_of(scope: ChatScope, guest_path: str) -> Path | None:
+    """The host file *scope*'s sandbox copy at *guest_path* came from."""
+    return _guest_copies.get(scope, {}).get(guest_path)
+
+
+def clear_turn_files(scope: ChatScope) -> list[Path]:
+    """Forget *scope*'s sandbox copies; return its attachment paths, which
+    the caller deletes, as the turn ends."""
+    _guest_copies.pop(scope, None)
+    return _injected_attachment_paths.pop(scope, [])
+
 # ---------------------------------------------------------------------------
 # Per-scope latest task checklist.  Mirrors the agent's task list so
 # agent-status pushes can attach x-of-y progress counts even from emission

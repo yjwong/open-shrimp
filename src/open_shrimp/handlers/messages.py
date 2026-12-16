@@ -77,6 +77,8 @@ from open_shrimp.handlers.state import (
     _edit_approved_sessions,
     _injectable_sessions,
     _injected_attachment_paths,
+    clear_turn_files,
+    copy_into_sandbox,
     track_turn_attachments,
     _media_group_messages,
     _media_group_tasks,
@@ -1003,11 +1005,9 @@ async def _inject_message(
 
         # For containerized contexts, copy into the container and use
         # container-side paths in the prompt.
-        prompt_paths = attachment_paths
-        if session.sandbox is not None:
-            prompt_paths = await session.sandbox.copy_files_in(
-                attachment_paths,
-            )
+        prompt_paths = await copy_into_sandbox(
+            scope, session.sandbox, attachment_paths,
+        )
 
         actual_prompt = build_prompt_with_attachments(prompt, prompt_paths)
     else:
@@ -1362,11 +1362,9 @@ async def _start_agent_task(
 
             # Copy attachments into sandbox (if applicable) and build prompt.
             if attachment_paths:
-                prompt_paths = attachment_paths
-                if session.sandbox is not None:
-                    prompt_paths = await session.sandbox.copy_files_in(
-                        attachment_paths,
-                    )
+                prompt_paths = await copy_into_sandbox(
+                    scope, session.sandbox, attachment_paths,
+                )
                 actual_prompt = build_prompt_with_attachments(
                     prompt, prompt_paths,
                 )
@@ -1394,11 +1392,9 @@ async def _start_agent_task(
                     queued_paths = await asyncio.to_thread(
                         save_attachments, queued_attachments, scope.chat_id,
                     )
-                    prompt_paths = queued_paths
-                    if session.sandbox is not None:
-                        prompt_paths = await session.sandbox.copy_files_in(
-                            queued_paths,
-                        )
+                    prompt_paths = await copy_into_sandbox(
+                        scope, session.sandbox, queued_paths,
+                    )
                     queued_actual = build_prompt_with_attachments(
                         queued_prompt, prompt_paths,
                     )
@@ -1650,9 +1646,7 @@ async def _start_agent_task(
                 context.bot_data, config, db, scope, "done", title=ctx_name,
             )
             # Collect injected attachment paths and clean up everything.
-            all_attachment_paths.extend(
-                _injected_attachment_paths.pop(scope, [])
-            )
+            all_attachment_paths.extend(clear_turn_files(scope))
             cleanup_attachments(all_attachment_paths)
             _injectable_sessions.pop(scope, None)
             _setup_queues.pop(scope, None)
