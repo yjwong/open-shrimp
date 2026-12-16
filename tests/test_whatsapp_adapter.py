@@ -408,6 +408,25 @@ def test_image_without_an_identity_is_drawn_but_not_offered():
     assert image_refs([row]) == []
 
 
+def test_transcript_rows_take_their_chat_from_the_transcript():
+    """The phone's transcript rows carry no chat_jid of their own."""
+    photo = make_row(message_type=1, text=None, chat_jid=None)
+    assert message_text(photo, image_ids=True) == "[image id=3EB0ABC]"
+    assert image_refs([photo]) == []
+    assert image_refs([photo], "120363012345678901@g.us") == [
+        ImageRef("120363012345678901@g.us", "3EB0ABC"),
+    ]
+    adapter = WhatsAppAdapter(make_source())
+    handover = {
+        "chat": {"jid": "120363012345678901@g.us"},
+        "messages": [photo],
+        "truncated": False,
+    }
+    assert adapter.event_images(handover) == [
+        ImageRef("120363012345678901@g.us", "3EB0ABC"),
+    ]
+
+
 def test_event_images_reads_a_feed_row_and_a_handover():
     adapter = WhatsAppAdapter(make_source())
     photo = make_row(message_type=1, text=None)

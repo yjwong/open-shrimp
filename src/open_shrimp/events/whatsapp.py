@@ -118,9 +118,9 @@ def _image_id(row: dict) -> str | None:
     """The id an image row is fetched by, or None if it cannot be fetched.
 
     The message's ``key_id``, which the phone finds the row by within its
-    chat.  A row without both is still drawn, as a bare ``[image]``.
+    chat.  A row without one is still drawn, as a bare ``[image]``.
     """
-    if _message_type(row) != IMAGE_TYPE or _text(row.get("chat_jid")) is None:
+    if _message_type(row) != IMAGE_TYPE:
         return None
     return _text(row.get("key_id"))
 
@@ -154,17 +154,20 @@ def message_text(row: dict, *, image_ids: bool = False) -> str | None:
     return body[:MAX_TEXT_CHARS] if body else None
 
 
-def image_refs(rows: list[dict]) -> list[ImageRef]:
+def image_refs(rows: list[dict], chat_jid: str | None = None) -> list[ImageRef]:
     """Every fetchable image among *rows*, in row order.
 
-    Applies the same type allowlist as drawing does, so no id is offered for
-    a row the agent was never shown.
+    A feed row names its own chat in ``chat_jid``.  Transcript rows do not:
+    a handover or a read names its chat once, as ``chat.jid``, which the
+    caller passes as *chat_jid*.  An image with neither has no chat to be
+    fetched from and is left out.
     """
     refs: list[ImageRef] = []
     for row in rows:
         image_id = _image_id(row)
-        if image_id is not None:
-            refs.append(ImageRef(conversation_id=row["chat_jid"], image_id=image_id))
+        conversation = _text(row.get("chat_jid")) or _text(chat_jid)
+        if image_id is not None and conversation is not None:
+            refs.append(ImageRef(conversation_id=conversation, image_id=image_id))
     return refs
 
 
@@ -601,7 +604,7 @@ class WhatsAppAdapter:
             name=_text(chat.get("subject")) or _text(chat.get("name")),
             text=render_transcript(chat, rows, truncated),
             truncated=truncated,
-            images=tuple(image_refs(rows)),
+            images=tuple(image_refs(rows, chat.get("jid"))),
         )
 
     def event_images(self, raw: dict) -> list[ImageRef]:
@@ -612,7 +615,11 @@ class WhatsAppAdapter:
         """
         rows = raw.get("messages")
         if isinstance(rows, list):
-            return image_refs([row for row in rows if isinstance(row, dict)])
+            chat = raw.get("chat")
+            return image_refs(
+                [row for row in rows if isinstance(row, dict)],
+                chat.get("jid") if isinstance(chat, dict) else None,
+            )
         return image_refs([raw])
 
     async def read_images(

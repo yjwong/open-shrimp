@@ -161,7 +161,7 @@ def test_group_row_without_a_sender_is_not_credited_to_the_group():
 def test_media_rows_render_as_placeholders_with_their_caption():
     rows = [make_row(message_type=1, text=None, caption="here's the place")]
     line = render_transcript(DIRECT_CHAT, rows, truncated=False).splitlines()[2]
-    assert line == "[2026-08-10 14:02] Mak: [image] here's the place"
+    assert line == "[2026-08-10 14:02] Mak: [image id=3EB0ABC] here's the place"
 
 
 def test_document_placeholder_carries_the_filename():

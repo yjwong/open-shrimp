@@ -64,7 +64,9 @@ TRANSCRIPT = {
 
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
-PHOTO = {"id": 3, "key_id": "3EB0PHOTO", "chat_jid": MUM, "from_me": False,
+# Transcript rows as the phone sends them: the chat is named once, as
+# chat.jid, and no row carries its own chat_jid.
+PHOTO = {"id": 3, "key_id": "3EB0PHOTO", "from_me": False,
          "timestamp": 1764500120000, "message_type": 1, "caption": "the menu"}
 BLURRY = {**PHOTO, "id": 4, "key_id": "3EB0BLURRY", "caption": None}
 TRANSCRIPT_WITH_IMAGES = {
@@ -519,7 +521,7 @@ async def test_inbound_event_names_its_images_for_read_images(channel, tmp_path)
     try:
         event_id = await insert_inbound_event(
             db, source="whatsapp", sender="Mum", text="[image] the menu",
-            raw=json.dumps(PHOTO), chat_id=-100, thread_id=1,
+            raw=json.dumps({**PHOTO, "chat_jid": MUM}), chat_id=-100, thread_id=1,
         )
         built = create_openshrimp_tools(
             bot=RichBot(), chat_id=CHAT_ID, thread_id=THREAD_ID,
