@@ -729,10 +729,15 @@ class LibvirtSandboxManager:
 
     def _stop_all_virtiofsd(self) -> None:
         """Kill virtiofsd processes with socket paths under our state dir."""
-        self._stop_virtiofsd_for(str(self._state_dir))
+        self._stop_virtiofsd_for(self._state_dir)
 
-    def _stop_virtiofsd_for(self, path_prefix: str) -> None:
-        """Kill virtiofsd processes with socket paths under *path_prefix*.
+    def _stop_virtiofsd_for(self, state_dir: Path) -> None:
+        """Kill virtiofsd processes whose ``--socket-path`` is under *state_dir*.
+
+        The match is by path component: a substring match on ``vms/foo``
+        would also kill the daemons serving a running ``vms/foo-bar``
+        guest, whose virtiofs mounts then hang until it is restarted —
+        QEMU does not reconnect to a new virtiofsd.
 
         Walks ``/proc`` directly instead of shelling out to ``pgrep``.
         """
@@ -751,7 +756,11 @@ class LibvirtSandboxManager:
             parts = cmdline.decode(errors="replace").split("\0")
             if not parts or not parts[0].endswith("virtiofsd"):
                 continue
-            if not any(path_prefix in arg for arg in parts):
+            if not any(
+                arg.startswith("--socket-path=")
+                and Path(arg.removeprefix("--socket-path=")).is_relative_to(state_dir)
+                for arg in parts
+            ):
                 continue
             try:
                 pid = int(entry.name)
@@ -796,7 +805,7 @@ class LibvirtSandboxManager:
                     logger.debug("Domain %s not found or already gone", dom_name)
 
         state_path = self._state_dir / context_name
-        self._stop_virtiofsd_for(str(state_path))
+        self._stop_virtiofsd_for(state_path)
         shutil.rmtree(state_path, ignore_errors=True)
 
         self.unregister_build(context_name)
