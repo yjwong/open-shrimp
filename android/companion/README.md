@@ -19,21 +19,15 @@ The manual one-time WebSocket URL field remains as an advanced fallback while pu
 
 ## Build
 
-Install Android SDK platform 35 and Gradle, then run:
+You need JDK 17 and the Android SDK with platform 36. Gradle comes with the project through the wrapper. Point the build at the SDK, either with `sdk.dir=/path/to/android-sdk` in `local.properties` (gitignored) or with `ANDROID_HOME`, and if `java` on your `PATH` is not 17, set `JAVA_HOME` to a JDK 17. Then run:
 
 ```bash
-gradle :app:assembleDebug
+./gradlew testDebugUnitTest assembleDebug
 ```
+
+The APK lands in `app/build/outputs/apk/debug/`.
 
 FCM push notifications require Firebase configuration in the APK. The app compiles without that configuration, but pairing will store no push token and the server will fall back to manual app-open polling.
-
-In the OpenShrimp sandbox, the command-line toolchain is installed at `/opt/android-sdk` and `/opt/gradle/gradle-8.10.2`, with `gradle`, `sdkmanager`, and `adb` symlinked into `/usr/local/bin`. If Gradle cannot find the SDK, run:
-
-```bash
-export ANDROID_HOME=/opt/android-sdk
-export ANDROID_SDK_ROOT=/opt/android-sdk
-gradle :app:assembleDebug
-```
 
 ## Security Notes
 
