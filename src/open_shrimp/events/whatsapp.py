@@ -17,9 +17,10 @@ delivering through the feed unchanged.
 
 A third path runs the other way: an on-demand read, where an agent asks and
 the phone answers one signed spec.  It emits nothing and touches no cursor;
-the transcript goes back to the waiting tool call, not to a topic.  Image
-bytes only ever travel this way: every path carries an image as a
-placeholder, and ``read_images`` asks the phone for named ones afterwards.
+the transcript goes back to the waiting tool call, not to a topic.  Media
+files only ever travel this way: every path carries a photo, video or
+document as a placeholder, and ``read_attachments`` asks the phone for named
+ones afterwards.
 
 Restart-durable dedup for the feed lives on the phone, which advances its
 ``message._id`` watermark only after the host accepts a batch (the sink's own
@@ -42,9 +43,9 @@ from open_shrimp.events.base import (
     Delivery,
     DeliveryOutcome,
     EmitFn,
-    FetchedImage,
-    ImageRead,
-    ImageRef,
+    AttachmentRead,
+    AttachmentRef,
+    FetchedAttachment,
     ReadChannel,
     ReadUnavailable,
 )
@@ -68,9 +69,20 @@ MEDIA_PLACEHOLDERS: dict[int, str] = {
     20: "[sticker]",
 }
 TEXT_TYPE = 0
-IMAGE_TYPE = 1
 DOCUMENT_TYPE = 9
 ACCEPTED_TYPES = frozenset({TEXT_TYPE, *MEDIA_PLACEHOLDERS})
+
+# Types whose message carries a file the phone can send, and the word a
+# transcript names one by.  Contacts and locations are data in the row
+# itself and have no file.
+ATTACHMENT_KINDS: dict[int, str] = {
+    1: "image",
+    2: "voice note",
+    3: "video",
+    9: "document",
+    13: "gif",
+    20: "sticker",
+}
 
 # JID servers that identify a single person rather than a group or a feed.
 _DIRECT_SERVERS = frozenset({"s.whatsapp.net", "lid"})
@@ -114,60 +126,68 @@ def chat_server(row: dict) -> str | None:
     return _jid_server(_text(row.get("chat_jid")))
 
 
-def _image_id(row: dict) -> str | None:
-    """The id an image row is fetched by, or None if it cannot be fetched.
+def _attachment_id(row: dict) -> str | None:
+    """The id a row's file is fetched by, or None if it has none to fetch.
 
     The message's ``key_id``, which the phone finds the row by within its
-    chat.  A row without one is still drawn, as a bare ``[image]``.
+    chat.  A row without one is still drawn, as a bare placeholder.
     """
-    if _message_type(row) != IMAGE_TYPE:
+    if _message_type(row) not in ATTACHMENT_KINDS:
         return None
     return _text(row.get("key_id"))
 
 
-def _placeholder(mtype: int | None, row: dict, *, image_ids: bool) -> str:
+def _placeholder(mtype: int | None, row: dict, *, attachment_ids: bool) -> str:
     """Bracketed stand-in for a media row, with the filename or id when useful."""
+    attachment_id = _attachment_id(row) if attachment_ids else None
+    suffix = f" id={attachment_id}" if attachment_id else ""
     if mtype == DOCUMENT_TYPE:
         path = _text(row.get("file_path"))
         if path:
-            return f"[document: {path.rsplit('/', 1)[-1]}]"
-    if image_ids and (image_id := _image_id(row)):
-        return f"[image id={image_id}]"
+            return f"[document: {path.rsplit('/', 1)[-1]}{suffix}]"
+    if attachment_id:
+        return f"[{ATTACHMENT_KINDS[mtype]}{suffix}]"
     return MEDIA_PLACEHOLDERS.get(mtype, "[media]")
 
 
-def message_text(row: dict, *, image_ids: bool = False) -> str | None:
+def message_text(row: dict, *, attachment_ids: bool = False) -> str | None:
     """Body for a row: its text, or a placeholder plus any media caption.
 
-    *image_ids* draws an image as ``[image id=…]``, which a transcript needs
-    so the agent can say which line's image it wants.  A feed event is one
-    message, so its inbox card keeps the bare ``[image]`` and
+    *attachment_ids* draws a file as ``[video id=…]``, which a transcript
+    needs so the agent can say which line's file it wants.  A feed event is
+    one message, so its inbox card keeps the bare ``[video]`` and
     ``read_inbound_event`` names the id instead.
     """
     mtype = _message_type(row)
     if mtype == TEXT_TYPE:
         body = _text(row.get("text"))
     else:
-        placeholder = _placeholder(mtype, row, image_ids=image_ids)
+        placeholder = _placeholder(mtype, row, attachment_ids=attachment_ids)
         caption = _text(row.get("caption"))
         body = f"{placeholder} {caption}" if caption else placeholder
     return body[:MAX_TEXT_CHARS] if body else None
 
 
-def image_refs(rows: list[dict], chat_jid: str | None = None) -> list[ImageRef]:
-    """Every fetchable image among *rows*, in row order.
+def attachment_refs(
+    rows: list[dict], chat_jid: str | None = None,
+) -> list[AttachmentRef]:
+    """Every fetchable file among *rows*, in row order.
 
     A feed row names its own chat in ``chat_jid``.  Transcript rows do not:
     a handover or a read names its chat once, as ``chat.jid``, which the
-    caller passes as *chat_jid*.  An image with neither has no chat to be
+    caller passes as *chat_jid*.  A file with neither has no chat to be
     fetched from and is left out.
     """
-    refs: list[ImageRef] = []
+    refs: list[AttachmentRef] = []
     for row in rows:
-        image_id = _image_id(row)
+        attachment_id = _attachment_id(row)
         conversation = _text(row.get("chat_jid")) or _text(chat_jid)
-        if image_id is not None and conversation is not None:
-            refs.append(ImageRef(conversation_id=conversation, image_id=image_id))
+        if attachment_id is not None and conversation is not None:
+            refs.append(AttachmentRef(
+                conversation_id=conversation,
+                attachment_id=attachment_id,
+                kind=ATTACHMENT_KINDS[_message_type(row)],
+            ))
     return refs
 
 
@@ -298,7 +318,7 @@ def _drawn_rows(chat: dict, rows: list[dict]) -> list[tuple[str | None, str]]:
     for row in rows:
         if _message_type(row) not in ACCEPTED_TYPES:
             continue
-        body = message_text(row, image_ids=True)
+        body = message_text(row, attachment_ids=True)
         if body is None:
             continue
         stamp = stamp_millis(row.get("timestamp"))
@@ -420,16 +440,21 @@ def should_ingest(row: dict) -> bool:
 # names the service rather than whatever the operator called the source.
 READ_SOURCE = "whatsapp"
 
-# Images one phone answer may carry.  Each preview is a JPEG of at most
+# Files one phone answer may carry.  An image's preview is a JPEG of at most
 # 512 KB, so four fit the 4 MB answer body with base64's third added; the
-# originals travel separately, one upload each.
-MAX_IMAGES_PER_READ = 4
+# files themselves travel separately, in parts.
+MAX_ATTACHMENTS_PER_READ = 4
 
-# Why the phone could not produce one image, keyed by the code it answers with.
-IMAGE_MISSING_REASONS: dict[str, str] = {
-    "not_found": "the phone has no image message with this id in that chat",
-    "not_downloaded": "the image was never downloaded to the phone, or was deleted",
-    "unreadable": "the phone could not decode the image file",
+# The largest file a read carries.  The phone mirrors it and answers
+# ``too_large`` rather than start an upload the host would refuse.
+MAX_ATTACHMENT_BYTES = 256 * 1024 * 1024
+
+# Why the phone could not produce one file, keyed by the code it answers with.
+ATTACHMENT_MISSING_REASONS: dict[str, str] = {
+    "not_found": "the phone has no message with a file under this id in that chat",
+    "not_downloaded": "the file was never downloaded to the phone, or was deleted",
+    "too_large": f"the file is over the {MAX_ATTACHMENT_BYTES // (1024 * 1024)} MB a read may carry",
+    "unreadable": "the phone could not read the file",
 }
 
 
@@ -476,7 +501,7 @@ class WhatsAppAdapter:
     listed nor read whatever the host asks.
     """
 
-    max_images_per_read = MAX_IMAGES_PER_READ
+    max_attachments_per_read = MAX_ATTACHMENTS_PER_READ
 
     def __init__(
         self, source: EventSourceConfig, read_channel: ReadChannel | None = None,
@@ -604,11 +629,11 @@ class WhatsAppAdapter:
             name=_text(chat.get("subject")) or _text(chat.get("name")),
             text=render_transcript(chat, rows, truncated),
             truncated=truncated,
-            images=tuple(image_refs(rows, chat.get("jid"))),
+            attachments=tuple(attachment_refs(rows, chat.get("jid"))),
         )
 
-    def event_images(self, raw: dict) -> list[ImageRef]:
-        """The images a stored feed event or handover carries.
+    def event_attachments(self, raw: dict) -> list[AttachmentRef]:
+        """The files a stored feed event or handover carries.
 
         A feed event's ``raw`` is the row itself; a handover's holds the
         chat's rows under ``messages``.
@@ -616,42 +641,42 @@ class WhatsAppAdapter:
         rows = raw.get("messages")
         if isinstance(rows, list):
             chat = raw.get("chat")
-            return image_refs(
+            return attachment_refs(
                 [row for row in rows if isinstance(row, dict)],
                 chat.get("jid") if isinstance(chat, dict) else None,
             )
-        return image_refs([raw])
+        return attachment_refs([raw])
 
-    async def read_images(
-        self, conversation_id: str, image_ids: list[str],
-    ) -> ImageRead:
-        """Ask the phone for *image_ids* from one chat.
+    async def read_attachments(
+        self, conversation_id: str, attachment_ids: list[str],
+    ) -> AttachmentRead:
+        """Ask the phone for *attachment_ids* from one chat.
 
         The phone decides afresh whether the chat may be read, so an id the
         host offered is no licence on its own.
         """
         body = await self._ask_phone({
-            "op": "images",
+            "op": "attachments",
             "query": None,
             "conversation_id": conversation_id,
             "after": None,
-            "limit": len(image_ids),
-            "message_ids": list(image_ids),
+            "limit": len(attachment_ids),
+            "message_ids": list(attachment_ids),
         })
-        return ImageRead(
-            images=[
-                FetchedImage(
-                    image_id=image["id"],
-                    mime_type=image["mime_type"],
-                    data=image["data"],
-                    original_path=image["original"].path,
-                    original_mime_type=image["original"].mime_type,
-                    original_name=image["original"].name,
+        return AttachmentRead(
+            attachments=[
+                FetchedAttachment(
+                    attachment_id=item["id"],
+                    path=item["file"].path,
+                    mime_type=item["file"].mime_type,
+                    name=item["file"].name,
+                    size=item["file"].size,
+                    preview=item["preview"],
                 )
-                for image in body["images"]
+                for item in body["files"]
             ],
             missing={
-                item["id"]: IMAGE_MISSING_REASONS[item["reason"]]
+                item["id"]: ATTACHMENT_MISSING_REASONS[item["reason"]]
                 for item in body["missing"]
             },
         )

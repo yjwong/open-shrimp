@@ -76,30 +76,46 @@ data class ReadSpec(
     val requestId: String,
     /** The event source asked of. This phone answers `whatsapp` and refuses the rest. */
     val source: String,
-    /** [OP_LIST], [OP_READ] or [OP_IMAGES]; anything else is answered `unavailable`. */
+    /** [OP_LIST], [OP_READ] or [OP_ATTACHMENTS]; anything else is answered `unavailable`. */
     val op: String,
     /** List only: narrows the listing with [WhatsAppChat.matches]. */
     val query: String?,
     /**
-     * Read: the raw chat JID a listing returned. Images: the chat the images
-     * are in, as the host's message rows named it.
+     * Read: the raw chat JID a listing returned. Attachments: the chat the
+     * files are in, as the host's message rows named it.
      */
     val conversationId: String?,
     /** Read only: the timestamp floor, epoch milliseconds; null for none. */
     val after: Long?,
     val limit: Int,
-    /** Images only: the `key_id`s of the image messages wanted. */
+    /** Attachments only: the `key_id`s of the messages whose files are wanted. */
     val messageIds: List<String> = emptyList(),
 ) {
     companion object {
         const val OP_LIST = "list"
         const val OP_READ = "read"
-        const val OP_IMAGES = "images"
+        const val OP_ATTACHMENTS = "attachments"
 
-        /** Why one image of an image read has no bytes, as the host spells it. */
-        const val IMAGE_NOT_FOUND = "not_found"
-        const val IMAGE_NOT_DOWNLOADED = "not_downloaded"
-        const val IMAGE_UNREADABLE = "unreadable"
+        /**
+         * Why one file of an attachment read has no bytes, as the host spells
+         * it in `ATTACHMENT_MISSING_REASONS`.
+         */
+        const val ATTACHMENT_NOT_FOUND = "not_found"
+        const val ATTACHMENT_NOT_DOWNLOADED = "not_downloaded"
+        const val ATTACHMENT_TOO_LARGE = "too_large"
+        const val ATTACHMENT_UNREADABLE = "unreadable"
+
+        /**
+         * The largest file an attachment read carries. Mirrors
+         * `MAX_ATTACHMENT_BYTES` in the host's `open_shrimp/events/whatsapp.py`.
+         */
+        const val MAX_ATTACHMENT_BYTES = 256L * 1024 * 1024
+
+        /**
+         * The largest part one upload request carries. Mirrors `MAX_PART_BYTES`
+         * in the host's `open_shrimp/conversation_reads.py`.
+         */
+        const val MAX_PART_BYTES = 8 * 1024 * 1024
 
         /** The error codes a result body may carry. */
         const val NOT_ALLOWED = "not_allowed"
@@ -413,9 +429,10 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
         }
 
     /**
-     * Answer a claimed read with *body*, one of [readListBody], [readChatBody]
-     * or [readErrorBody]. Returns false when the host has given up on the
-     * request (409 or 410), which leaves nothing to do; other failures throw.
+     * Answer a claimed read with *body*, one of [readListBody], [readChatBody],
+     * [readAttachmentsBody] or [readErrorBody]. Returns false when the host
+     * has given up on the request (409 or 410), which leaves nothing to do;
+     * other failures throw.
      */
     suspend fun answerRead(
         baseUrl: String,
@@ -438,33 +455,40 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
     }
 
     /**
-     * Upload one image's untouched file for a claimed image read, before the
-     * answer that names it. *mimeType* and *name* go in the query string,
-     * which the signature covers. Returns false when the host has given up on
-     * the request (409 or 410); other failures throw.
+     * Upload one part of a file for a claimed attachment read, before the
+     * answer that names it. *bytes* lands at *offset*; the part at offset 0
+     * also names the whole file's *size*, *mimeType* and *name*. All of it
+     * goes in the query string, which the signature covers. Returns false
+     * when the host has given up on the request (409 or 410); other failures
+     * throw.
      */
-    suspend fun uploadReadOriginal(
+    suspend fun uploadAttachmentPart(
         baseUrl: String,
         deviceId: String,
         requestId: String,
-        imageId: String,
+        messageId: String,
+        offset: Long,
         bytes: ByteArray,
+        size: Long,
         mimeType: String,
         name: String?,
     ): Boolean = withContext(Dispatchers.IO) {
         val url = buildString {
-            append("$baseUrl/api/reads/${urlEncode(requestId)}/originals/${urlEncode(imageId)}")
-            append("?mime=${urlEncode(mimeType)}")
-            if (name != null) append("&name=${urlEncode(name)}")
+            append("$baseUrl/api/reads/${urlEncode(requestId)}/attachments/${urlEncode(messageId)}")
+            append("?offset=$offset")
+            if (offset == 0L) {
+                append("&size=$size&mime=${urlEncode(mimeType)}")
+                if (name != null) append("&name=${urlEncode(name)}")
+            }
         }
         val request = SigningKeys.sign(Request.Builder().url(url), "POST", url, bytes, deviceId)
-            .post(bytes.toRequestBody(mimeType.toMediaType()))
+            .post(bytes.toRequestBody(OCTET_STREAM))
             .build()
         http.newCall(request).execute().use { response ->
             if (response.code == 409 || response.code == 410) return@withContext false
             val text = response.body?.string().orEmpty()
             check(response.isSuccessful) {
-                "Image upload failed: ${hostError(text) ?: "HTTP ${response.code} $text"}"
+                "Attachment upload failed: ${hostError(text) ?: "HTTP ${response.code} $text"}"
             }
             true
         }
@@ -597,6 +621,7 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
 
     companion object {
         private val JSON = "application/json".toMediaType()
+        private val OCTET_STREAM = "application/octet-stream".toMediaType()
 
         /**
          * The client every endpoint shares, patient enough for the slowest of
@@ -663,24 +688,29 @@ class ServerApi(private val http: OkHttpClient = defaultClient()) {
         }
 
         /**
-         * An images answer: every requested id once, either as a JPEG under
-         * `images` or with a reason under `missing`. *images* maps an id to
-         * its JPEG bytes, *missing* an id to one of the [ReadSpec] `IMAGE_`
-         * codes.
+         * An attachments answer: every requested id once, either under
+         * `files`, already uploaded, or with a reason under `missing`. *files*
+         * lists the ids sent in request order, *previews* maps an image's id
+         * to its JPEG preview, and *missing* maps an id to one of the
+         * [ReadSpec] `ATTACHMENT_` codes.
          */
-        fun readImagesBody(images: Map<String, ByteArray>, missing: Map<String, String>): String {
-            val found = JSONArray()
-            for ((id, jpeg) in images) {
-                found.put(
+        fun readAttachmentsBody(
+            files: List<String>,
+            previews: Map<String, ByteArray>,
+            missing: Map<String, String>,
+        ): String {
+            val sent = JSONArray()
+            for (id in files) {
+                val preview = previews[id]?.let { jpeg ->
                     JSONObject()
-                        .put("id", id)
                         .put("mime_type", "image/jpeg")
-                        .put("data", Base64.getEncoder().encodeToString(jpeg)),
-                )
+                        .put("data", Base64.getEncoder().encodeToString(jpeg))
+                }
+                sent.put(JSONObject().put("id", id).put("preview", preview ?: JSONObject.NULL))
             }
             val absent = JSONArray()
             for ((id, reason) in missing) absent.put(JSONObject().put("id", id).put("reason", reason))
-            return JSONObject().put("images", found).put("missing", absent).toString()
+            return JSONObject().put("files", sent).put("missing", absent).toString()
         }
 
         /** A refusal or failure, one of the [ReadSpec] error codes. */

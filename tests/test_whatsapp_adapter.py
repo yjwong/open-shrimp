@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 
 from open_shrimp.config import EventSourceConfig
-from open_shrimp.conversation_reads import StagedOriginal
+from open_shrimp.conversation_reads import StagedAttachment
 from open_shrimp.events.base import (
     Delivery,
     DeliveryOutcome,
-    ImageRef,
+    AttachmentRef,
     SupportsIngest,
 )
 from open_shrimp.events.whatsapp import (
@@ -17,7 +17,7 @@ from open_shrimp.events.whatsapp import (
     WhatsAppAdapter,
     build_event,
     format_sender,
-    image_refs,
+    attachment_refs,
     message_text,
     resolve_sender_id,
     should_ingest,
@@ -389,32 +389,58 @@ async def test_ingest_before_start_is_an_error():
         await adapter.ingest([make_row()])
 
 
-# ── Images ──────────────────────────────────────────────────────────────────
+# ── Attachments ─────────────────────────────────────────────────────────────
 
 
-def test_feed_event_keeps_the_bare_image_placeholder():
+def test_feed_event_keeps_the_bare_placeholder():
     row = make_row(message_type=1, text=None, caption="the menu")
     assert build_event("whatsapp", row).text == "[image] the menu"
+    assert build_event("whatsapp", make_row(message_type=3, text=None)).text == "[video]"
 
 
-def test_transcript_line_names_the_image_by_key_id():
-    row = make_row(message_type=1, text=None)
-    assert message_text(row, image_ids=True) == "[image id=3EB0ABC]"
+@pytest.mark.parametrize(
+    ("message_type", "line"),
+    [
+        (1, "[image id=3EB0ABC]"),
+        (2, "[voice note id=3EB0ABC]"),
+        (3, "[video id=3EB0ABC]"),
+        (13, "[gif id=3EB0ABC]"),
+        (20, "[sticker id=3EB0ABC]"),
+    ],
+)
+def test_transcript_line_names_the_file_by_key_id(message_type, line):
+    row = make_row(message_type=message_type, text=None)
+    assert message_text(row, attachment_ids=True) == line
 
 
-def test_image_without_an_identity_is_drawn_but_not_offered():
+def test_a_document_keeps_its_name_beside_the_id():
+    row = make_row(
+        message_type=9, text=None, file_path="Media/WhatsApp Documents/invoice.pdf",
+    )
+    assert message_text(row, attachment_ids=True) == "[document: invoice.pdf id=3EB0ABC]"
+    assert message_text(row) == "[document: invoice.pdf]"
+
+
+@pytest.mark.parametrize("message_type", [4, 5])
+def test_contacts_and_locations_have_no_file_to_offer(message_type):
+    row = make_row(message_type=message_type, text=None)
+    assert "id=" not in message_text(row, attachment_ids=True)
+    assert attachment_refs([row]) == []
+
+
+def test_file_without_an_identity_is_drawn_but_not_offered():
     row = make_row(message_type=1, text=None, key_id=None)
-    assert message_text(row, image_ids=True) == "[image]"
-    assert image_refs([row]) == []
+    assert message_text(row, attachment_ids=True) == "[image]"
+    assert attachment_refs([row]) == []
 
 
 def test_transcript_rows_take_their_chat_from_the_transcript():
     """The phone's transcript rows carry no chat_jid of their own."""
     photo = make_row(message_type=1, text=None, chat_jid=None)
-    assert message_text(photo, image_ids=True) == "[image id=3EB0ABC]"
-    assert image_refs([photo]) == []
-    assert image_refs([photo], "120363012345678901@g.us") == [
-        ImageRef("120363012345678901@g.us", "3EB0ABC"),
+    assert message_text(photo, attachment_ids=True) == "[image id=3EB0ABC]"
+    assert attachment_refs([photo]) == []
+    assert attachment_refs([photo], "120363012345678901@g.us") == [
+        AttachmentRef("120363012345678901@g.us", "3EB0ABC", "image"),
     ]
     adapter = WhatsAppAdapter(make_source())
     handover = {
@@ -422,52 +448,61 @@ def test_transcript_rows_take_their_chat_from_the_transcript():
         "messages": [photo],
         "truncated": False,
     }
-    assert adapter.event_images(handover) == [
-        ImageRef("120363012345678901@g.us", "3EB0ABC"),
+    assert adapter.event_attachments(handover) == [
+        AttachmentRef("120363012345678901@g.us", "3EB0ABC", "image"),
     ]
 
 
-def test_event_images_reads_a_feed_row_and_a_handover():
+def test_event_attachments_reads_a_feed_row_and_a_handover():
     adapter = WhatsAppAdapter(make_source())
     photo = make_row(message_type=1, text=None)
-    assert adapter.event_images(photo) == [
-        ImageRef("6591234567@s.whatsapp.net", "3EB0ABC"),
+    assert adapter.event_attachments(photo) == [
+        AttachmentRef("6591234567@s.whatsapp.net", "3EB0ABC", "image"),
     ]
     handover = {
         "chat": {"jid": "6591234567@s.whatsapp.net"},
-        "messages": [make_row(id=1), photo, make_row(id=3, message_type=9)],
+        "messages": [
+            make_row(id=1),
+            photo,
+            make_row(id=3, key_id="3EB0DOC", message_type=9),
+            make_row(id=4, key_id="3EB0PIN", message_type=5),
+        ],
         "truncated": False,
     }
-    assert adapter.event_images(handover) == [
-        ImageRef("6591234567@s.whatsapp.net", "3EB0ABC"),
+    assert adapter.event_attachments(handover) == [
+        AttachmentRef("6591234567@s.whatsapp.net", "3EB0ABC", "image"),
+        AttachmentRef("6591234567@s.whatsapp.net", "3EB0DOC", "document"),
     ]
 
 
 @pytest.mark.asyncio
-async def test_read_images_maps_the_phone_answer():
+async def test_read_attachments_maps_the_phone_answer():
     specs: list[dict] = []
 
     async def channel(spec: dict) -> dict:
         specs.append(spec)
         return {
-            "images": [{
-                "id": "A", "mime_type": "image/jpeg", "data": b"\xff\xd8\xff",
-                "original": StagedOriginal(
-                    path=Path("/staged/a"), mime_type="image/png", name="IMG-1.png",
+            "files": [{
+                "id": "A",
+                "file": StagedAttachment(
+                    path=Path("/staged/a"), mime_type="video/mp4",
+                    name="VID-1.mp4", size=1234, received=1234,
                 ),
+                "preview": None,
             }],
-            "missing": [{"id": "B", "reason": "not_found"}],
+            "missing": [{"id": "B", "reason": "too_large"}],
         }
 
     adapter = WhatsAppAdapter(make_source(), channel)
-    read = await adapter.read_images("6591234567@s.whatsapp.net", ["A", "B"])
-    assert specs[0]["op"] == "images"
+    read = await adapter.read_attachments("6591234567@s.whatsapp.net", ["A", "B"])
+    assert specs[0]["op"] == "attachments"
     assert specs[0]["source"] == "whatsapp"
     assert specs[0]["message_ids"] == ["A", "B"]
-    assert [image.image_id for image in read.images] == ["A"]
-    assert read.images[0].data == b"\xff\xd8\xff"
-    assert read.images[0].original_path == Path("/staged/a")
-    assert read.images[0].original_mime_type == "image/png"
-    assert read.images[0].original_name == "IMG-1.png"
-    assert "no image message" in read.missing["B"]
-
+    [clip] = read.attachments
+    assert clip.attachment_id == "A"
+    assert clip.preview is None
+    assert clip.path == Path("/staged/a")
+    assert clip.mime_type == "video/mp4"
+    assert clip.name == "VID-1.mp4"
+    assert clip.size == 1234
+    assert "256 MB" in read.missing["B"]

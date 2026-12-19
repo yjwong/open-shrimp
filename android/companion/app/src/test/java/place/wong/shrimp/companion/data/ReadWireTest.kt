@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import place.wong.shrimp.companion.ConversationReadService
 
 class ReadWireTest {
     @Test
@@ -83,13 +84,13 @@ class ReadWireTest {
     }
 
     @Test
-    fun `an images spec carries the message ids`() {
+    fun `an attachments spec carries the message ids`() {
         val spec = ReadSpec.parse(
-            """{"request_id":"r3","source":"whatsapp","op":"images","query":null,
+            """{"request_id":"r3","source":"whatsapp","op":"attachments","query":null,
                "conversation_id":"6591234567@s.whatsapp.net","after":null,"limit":2,
                "message_ids":["3EB0AA","3EB0BB"]}""",
         )
-        assertEquals(ReadSpec.OP_IMAGES, spec.op)
+        assertEquals(ReadSpec.OP_ATTACHMENTS, spec.op)
         assertEquals(listOf("3EB0AA", "3EB0BB"), spec.messageIds)
     }
 
@@ -103,20 +104,37 @@ class ReadWireTest {
     }
 
     @Test
-    fun `an images body answers each id once, as base64 or with a reason`() {
+    fun `an attachments body answers each id once, with a preview only for an image`() {
         val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x00)
         val body = JSONObject(
-            ServerApi.readImagesBody(
+            ServerApi.readAttachmentsBody(
+                listOf("3EB0AA", "3EB0CC"),
                 mapOf("3EB0AA" to jpeg),
-                mapOf("3EB0BB" to ReadSpec.IMAGE_NOT_DOWNLOADED),
+                mapOf("3EB0BB" to ReadSpec.ATTACHMENT_NOT_DOWNLOADED),
             ),
         )
-        val image = body.getJSONArray("images").getJSONObject(0)
-        assertEquals("3EB0AA", image.getString("id"))
-        assertEquals("image/jpeg", image.getString("mime_type"))
-        assertEquals("/9j/AA==", image.getString("data"))
+        val files = body.getJSONArray("files")
+        val photo = files.getJSONObject(0)
+        assertEquals("3EB0AA", photo.getString("id"))
+        val preview = photo.getJSONObject("preview")
+        assertEquals("image/jpeg", preview.getString("mime_type"))
+        assertEquals("/9j/AA==", preview.getString("data"))
+        val clip = files.getJSONObject(1)
+        assertEquals("3EB0CC", clip.getString("id"))
+        assertTrue(clip.isNull("preview"))
         val missing = body.getJSONArray("missing").getJSONObject(0)
         assertEquals("3EB0BB", missing.getString("id"))
         assertEquals("not_downloaded", missing.getString("reason"))
+    }
+
+    private fun media(type: Int, mimeType: String?) =
+        WhatsAppMedia(WhatsAppMedia.FOUND, "x@s.whatsapp.net", false, type, 1, mimeType, null)
+
+    @Test
+    fun `a file is uploaded under its bare MIME type, or a fallback`() {
+        assertEquals("audio/ogg", ConversationReadService.uploadMimeType(media(2, "audio/ogg; codecs=opus")))
+        assertEquals("video/mp4", ConversationReadService.uploadMimeType(media(3, "video/mp4")))
+        assertEquals("image/jpeg", ConversationReadService.uploadMimeType(media(1, null)))
+        assertEquals("application/octet-stream", ConversationReadService.uploadMimeType(media(9, "not a type")))
     }
 }

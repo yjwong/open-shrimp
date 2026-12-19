@@ -1,3 +1,3 @@
 package place.wong.shrimp.companion.data;
 
-parcelable WhatsAppImage;
+parcelable WhatsAppMedia;

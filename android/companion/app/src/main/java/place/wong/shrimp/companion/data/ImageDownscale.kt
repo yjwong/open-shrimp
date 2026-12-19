@@ -17,7 +17,7 @@ object ImageDownscale {
     const val MAX_EDGE = 1568
     const val MAX_JPEG_BYTES = 512 * 1024
 
-    /** Files past this are not read at all: no real photo is near it. */
+    /** Files past this get no preview, only the file: no real photo is near it. */
     const val MAX_SOURCE_BYTES = 32L * 1024 * 1024
 
     private val QUALITIES = intArrayOf(85, 70, 55, 40)

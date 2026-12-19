@@ -111,18 +111,38 @@ class _Phone:
         path = f"/api/reads/{request_id}"
         return await self.client.get(path, headers=self._headers("GET", path, b""))
 
-    async def upload(
-        self, request_id: str, image_id: str, data: bytes,
-        mime: str = "image/jpeg", name: str | None = "IMG-20261201-WA0004.jpg",
+    async def upload_part(
+        self, request_id: str, message_id: str, data: bytes, *,
+        offset: int = 0, size: int | None = None,
+        mime: str = "video/mp4", name: str | None = "VID-20261201-WA0004.mp4",
     ) -> httpx.Response:
-        path = f"/api/reads/{request_id}/originals/{image_id}?mime={mime}"
-        if name is not None:
-            path += f"&name={name}"
+        path = f"/api/reads/{request_id}/attachments/{message_id}?offset={offset}"
+        if offset == 0:
+            path += f"&size={len(data) if size is None else size}&mime={mime}"
+            if name is not None:
+                path += f"&name={name}"
         return await self.client.post(
             path,
             content=data,
-            headers={"content-type": mime, **self._headers("POST", path, data)},
+            headers={
+                "content-type": "application/octet-stream",
+                **self._headers("POST", path, data),
+            },
         )
+
+    async def upload(
+        self, request_id: str, message_id: str, data: bytes, *,
+        part: int = conversation_reads.MAX_PART_BYTES, **first: Any,
+    ) -> httpx.Response:
+        """Send *data* whole, in parts of *part* bytes; the last response."""
+        for offset in range(0, len(data), part):
+            response = await self.upload_part(
+                request_id, message_id, data[offset:offset + part],
+                offset=offset, size=len(data), **(first if offset == 0 else {}),
+            )
+            if response.status_code != 200:
+                return response
+        return response
 
     async def post(self, request_id: str, body: Any) -> httpx.Response:
         path = f"/api/reads/{request_id}"
@@ -385,168 +405,249 @@ async def test_malformed_answer_is_400_and_leaves_the_request_open(rig, spec, bo
     assert await task == good
 
 
-# --- images ----------------------------------------------------------------------
+# --- attachments -----------------------------------------------------------------
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
-ORIGINAL = b"\xff\xd8\xff\xe1" + bytes(range(256)) * 64
-IMAGES_SPEC = {
+VIDEO = b"\x00\x00\x00\x18ftypmp42" + bytes(range(256)) * 64
+ATTACHMENTS_SPEC = {
     "source": "whatsapp",
-    "op": "images",
+    "op": "attachments",
     "query": None,
     "conversation_id": MUM,
     "after": None,
     "limit": 2,
     "message_ids": ["3EB0AA", "3EB0BB"],
 }
-IMAGES_RESULT = {
-    "images": [
-        {"id": "3EB0AA", "mime_type": "image/jpeg",
-         "data": base64.b64encode(JPEG).decode()},
-    ],
+ATTACHMENTS_RESULT = {
+    "files": [{"id": "3EB0AA", "preview": None}],
     "missing": [{"id": "3EB0BB", "reason": "not_downloaded"}],
 }
+PREVIEW = {"mime_type": "image/jpeg", "data": base64.b64encode(JPEG).decode()}
 
 
 @pytest.fixture
-def originals_dir(tmp_path, monkeypatch) -> Path:
-    staged = tmp_path / "originals"
-    monkeypatch.setattr(conversation_reads, "ORIGINALS_DIR", staged)
+def staging_dir(tmp_path, monkeypatch) -> Path:
+    staged = tmp_path / "staging"
+    monkeypatch.setattr(conversation_reads, "STAGING_DIR", staged)
     return staged
 
 
-async def _claimed_images(rig) -> tuple[asyncio.Task, str]:
-    task, request_id = await _started(rig, IMAGES_SPEC)
+async def _claimed_attachments(rig) -> tuple[asyncio.Task, str]:
+    task, request_id = await _started(rig, ATTACHMENTS_SPEC)
     assert (await rig.pixel.get(request_id)).status_code == 200
     return task, request_id
 
 
 @pytest.mark.asyncio
-async def test_images_round_trip_hands_on_the_untouched_original(rig, originals_dir):
-    task, request_id = await _claimed_images(rig)
+async def test_attachments_round_trip_reassembles_the_parts(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
     got = await rig.pixel.get(request_id)
     assert got.json()["message_ids"] == ["3EB0AA", "3EB0BB"]
 
-    assert (await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)).status_code == 200
-    assert (await rig.pixel.post(request_id, IMAGES_RESULT)).status_code == 200
+    response = await rig.pixel.upload(request_id, "3EB0AA", VIDEO, part=5000)
+    assert response.status_code == 200
+    assert response.json() == {"received": len(VIDEO)}
+    assert (await rig.pixel.post(request_id, ATTACHMENTS_RESULT)).status_code == 200
     result = await task
 
-    [image] = result["images"]
-    assert image["data"] == JPEG
-    original = image["original"]
-    assert original.path.read_bytes() == ORIGINAL
-    assert original.mime_type == "image/jpeg"
-    assert original.name == "IMG-20261201-WA0004.jpg"
+    [item] = result["files"]
+    assert item["preview"] is None
+    staged = item["file"]
+    assert staged.path.read_bytes() == VIDEO
+    assert staged.size == len(VIDEO)
+    assert staged.mime_type == "video/mp4"
+    assert staged.name == "VID-20261201-WA0004.mp4"
     assert result["missing"] == [{"id": "3EB0BB", "reason": "not_downloaded"}]
 
 
 @pytest.mark.asyncio
-async def test_answer_naming_an_image_without_its_original_is_400(rig, originals_dir):
-    task, request_id = await _claimed_images(rig)
-    response = await rig.pixel.post(request_id, IMAGES_RESULT)
+async def test_an_image_preview_is_decoded(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", JPEG, mime="image/jpeg", name="IMG.jpg")
+    body = {**ATTACHMENTS_RESULT, "files": [{"id": "3EB0AA", "preview": PREVIEW}]}
+    assert (await rig.pixel.post(request_id, body)).status_code == 200
+    assert (await task)["files"][0]["preview"] == JPEG
+
+
+@pytest.mark.asyncio
+async def test_a_resent_part_overwrites_rather_than_appends(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[:4000], size=len(VIDEO))
+    # The phone lost the response to the second part and sends it again.
+    await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[4000:8000], offset=4000)
+    await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[4000:8000], offset=4000)
+    await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[8000:], offset=8000)
+    await rig.pixel.post(request_id, ATTACHMENTS_RESULT)
+    assert (await task)["files"][0]["file"].path.read_bytes() == VIDEO
+
+
+@pytest.mark.asyncio
+async def test_a_part_that_leaves_a_gap_is_400(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[:4000], size=len(VIDEO))
+    response = await rig.pixel.upload_part(
+        request_id, "3EB0AA", VIDEO[5000:6000], offset=5000,
+    )
     assert response.status_code == 400
-    assert "original" in response.json()["error"]
+    assert "at most at byte 4000" in response.json()["error"]
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_later_part_with_no_first_part_is_400(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    response = await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[:10], offset=10)
+    assert response.status_code == 400
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_part_past_the_declared_size_is_400(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    response = await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO, size=100)
+    assert response.status_code == 400
+    assert "runs past" in response.json()["error"]
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_answer_naming_a_partly_uploaded_file_is_400(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[:4000], size=len(VIDEO))
+    response = await rig.pixel.post(request_id, ATTACHMENTS_RESULT)
+    assert response.status_code == 400
+    assert "not uploaded in full" in response.json()["error"]
+    assert not task.done()
+    task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_answer_naming_a_file_never_uploaded_is_400(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    response = await rig.pixel.post(request_id, ATTACHMENTS_RESULT)
+    assert response.status_code == 400
     assert not task.done()
     task.cancel()
 
 
 @pytest.mark.parametrize(
-    ("image_id", "mime"),
-    [("3EB0CC", "image/jpeg"), ("3EB0AA", "text/html"), ("3EB0AA", "image/../x")],
+    ("message_id", "mime", "size"),
+    [
+        ("3EB0CC", "video/mp4", None),
+        ("3EB0AA", "video", None),
+        ("3EB0AA", "video/../x", None),
+        ("3EB0AA", "video/mp4", 0),
+        ("3EB0AA", "video/mp4", 256 * 1024 * 1024 + 1),
+    ],
 )
 @pytest.mark.asyncio
-async def test_original_outside_the_spec_or_not_an_image_is_400(
-    rig, originals_dir, image_id, mime,
+async def test_first_part_outside_the_spec_or_malformed_is_400(
+    rig, staging_dir, message_id, mime, size,
 ):
-    task, request_id = await _claimed_images(rig)
-    response = await rig.pixel.upload(request_id, image_id, ORIGINAL, mime=mime)
+    task, request_id = await _claimed_attachments(rig)
+    response = await rig.pixel.upload_part(
+        request_id, message_id, VIDEO[:100], mime=mime, size=size,
+    )
     assert response.status_code == 400
-    assert not originals_dir.exists() or not any(originals_dir.iterdir())
+    assert not staging_dir.exists() or not any(staging_dir.iterdir())
     task.cancel()
 
 
 @pytest.mark.asyncio
-async def test_unsafe_original_name_is_dropped(rig, originals_dir):
-    task, request_id = await _claimed_images(rig)
-    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL, name="..%2F..%2Fetc%2Fpasswd")
-    await rig.pixel.post(request_id, IMAGES_RESULT)
-    original = (await task)["images"][0]["original"]
-    assert original.name is None
-    assert original.path.parent == originals_dir
+async def test_a_part_over_the_part_cap_is_refused(rig, staging_dir, monkeypatch):
+    monkeypatch.setattr(conversation_reads, "MAX_PART_BYTES", 1000)
+    task, request_id = await _claimed_attachments(rig)
+    response = await rig.pixel.upload_part(request_id, "3EB0AA", VIDEO[:1001])
+    assert response.status_code == 413
+    task.cancel()
 
 
 @pytest.mark.asyncio
-async def test_original_from_another_device_is_409(rig, originals_dir):
-    task, request_id = await _claimed_images(rig)
-    response = await rig.tablet.upload(request_id, "3EB0AA", ORIGINAL)
+async def test_unsafe_file_name_is_dropped(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", VIDEO, name="..%2F..%2Fetc%2Fpasswd")
+    await rig.pixel.post(request_id, ATTACHMENTS_RESULT)
+    staged = (await task)["files"][0]["file"]
+    assert staged.name is None
+    assert staged.path.parent == staging_dir
+
+
+@pytest.mark.asyncio
+async def test_part_from_another_device_is_409(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    response = await rig.tablet.upload(request_id, "3EB0AA", VIDEO)
     assert response.status_code == 409
     task.cancel()
 
 
 @pytest.mark.asyncio
-async def test_originals_of_a_failed_read_are_deleted(rig, originals_dir):
+async def test_files_of_a_failed_read_are_deleted(rig, staging_dir):
     task, request_id = await _started(
-        rig, IMAGES_SPEC, claim_timeout=5, result_timeout=0.3,
+        rig, ATTACHMENTS_SPEC, claim_timeout=5, result_timeout=0.3,
     )
     await rig.pixel.get(request_id)
-    assert (await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)).status_code == 200
-    assert len(list(originals_dir.iterdir())) == 1
+    assert (await rig.pixel.upload(request_id, "3EB0AA", VIDEO)).status_code == 200
+    assert len(list(staging_dir.iterdir())) == 1
     with pytest.raises(ReadUnavailable):
         await asyncio.wait_for(task, 2)
-    assert list(originals_dir.iterdir()) == []
+    assert list(staging_dir.iterdir()) == []
 
 
 @pytest.mark.asyncio
-async def test_an_original_the_answer_does_not_name_is_deleted(rig, originals_dir):
-    task, request_id = await _claimed_images(rig)
-    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)
-    await rig.pixel.upload(request_id, "3EB0BB", ORIGINAL)
-    await rig.pixel.post(request_id, IMAGES_RESULT)
-    kept = (await task)["images"][0]["original"].path
-    assert list(originals_dir.iterdir()) == [kept]
+async def test_a_file_the_answer_does_not_name_is_deleted(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", VIDEO)
+    await rig.pixel.upload(request_id, "3EB0BB", VIDEO)
+    await rig.pixel.post(request_id, ATTACHMENTS_RESULT)
+    kept = (await task)["files"][0]["file"].path
+    assert list(staging_dir.iterdir()) == [kept]
 
 
 @pytest.mark.asyncio
-async def test_re_uploaded_original_replaces_the_first(rig, originals_dir):
-    task, request_id = await _claimed_images(rig)
-    await rig.pixel.upload(request_id, "3EB0AA", b"\xff\xd8\xff first")
-    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)
-    await rig.pixel.post(request_id, IMAGES_RESULT)
-    kept = (await task)["images"][0]["original"].path
-    assert kept.read_bytes() == ORIGINAL
-    assert list(originals_dir.iterdir()) == [kept]
+async def test_a_restarted_upload_replaces_the_first(rig, staging_dir):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", b"first attempt")
+    await rig.pixel.upload(request_id, "3EB0AA", VIDEO)
+    await rig.pixel.post(request_id, ATTACHMENTS_RESULT)
+    kept = (await task)["files"][0]["file"].path
+    assert kept.read_bytes() == VIDEO
+    assert list(staging_dir.iterdir()) == [kept]
 
 
-def _image(**overrides: Any) -> dict:
-    return {**IMAGES_RESULT["images"][0], **overrides}
+def _file(**overrides: Any) -> dict:
+    return {**ATTACHMENTS_RESULT["files"][0], **overrides}
 
 
 @pytest.mark.parametrize(
     "body",
     [
         # An id left unanswered.
-        {"images": [_image()], "missing": []},
+        {"files": [_file()], "missing": []},
         # An id nobody asked for.
-        {"images": [_image(), _image(id="3EB0CC")], "missing": []},
+        {"files": [_file(), _file(id="3EB0CC")], "missing": []},
         # The same id twice.
-        {"images": [_image(), _image()], "missing": []},
-        {**IMAGES_RESULT, "images": [_image(mime_type="image/png")]},
-        {**IMAGES_RESULT, "images": [_image(data="not base64!")]},
-        {**IMAGES_RESULT,
-         "images": [_image(data=base64.b64encode(b"GIF89a").decode())]},
-        {**IMAGES_RESULT,
-         "images": [_image(data=base64.b64encode(JPEG * 20_000).decode())]},
-        {**IMAGES_RESULT, "missing": [{"id": "3EB0BB", "reason": "lost"}]},
-        {"images": "nope", "missing": []},
+        {"files": [_file(), _file()], "missing": []},
+        {**ATTACHMENTS_RESULT,
+         "files": [_file(preview={**PREVIEW, "mime_type": "image/png"})]},
+        {**ATTACHMENTS_RESULT, "files": [_file(preview={**PREVIEW, "data": "not base64!"})]},
+        {**ATTACHMENTS_RESULT,
+         "files": [_file(preview={**PREVIEW, "data": base64.b64encode(b"GIF89a").decode()})]},
+        {**ATTACHMENTS_RESULT,
+         "files": [_file(preview={**PREVIEW,
+                                  "data": base64.b64encode(JPEG * 20_000).decode()})]},
+        {**ATTACHMENTS_RESULT, "files": [_file(preview="yes")]},
+        {**ATTACHMENTS_RESULT, "missing": [{"id": "3EB0BB", "reason": "lost"}]},
+        {"files": "nope", "missing": []},
     ],
 )
 @pytest.mark.asyncio
-async def test_malformed_images_answer_is_400(rig, originals_dir, body):
-    task, request_id = await _claimed_images(rig)
-    await rig.pixel.upload(request_id, "3EB0AA", ORIGINAL)
+async def test_malformed_attachments_answer_is_400(rig, staging_dir, body):
+    task, request_id = await _claimed_attachments(rig)
+    await rig.pixel.upload(request_id, "3EB0AA", VIDEO)
     assert (await rig.pixel.post(request_id, body)).status_code == 400
     assert not task.done()
-    assert (await rig.pixel.post(request_id, IMAGES_RESULT)).status_code == 200
-    assert (await task)["images"][0]["data"] == JPEG
+    assert (await rig.pixel.post(request_id, ATTACHMENTS_RESULT)).status_code == 200
+    assert (await task)["files"][0]["file"].path.read_bytes() == VIDEO
 
 
 # --- the push ---------------------------------------------------------------------

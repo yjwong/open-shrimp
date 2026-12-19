@@ -72,7 +72,7 @@ from open_shrimp.supervisor import (
     is_supervisor_context,
     system_prompt as supervisor_system_prompt,
 )
-from open_shrimp.tools import OpenShrimpTool, create_openshrimp_tools, offers_read_images
+from open_shrimp.tools import OpenShrimpTool, create_openshrimp_tools, offers_read_attachments
 
 logger = logging.getLogger(__name__)
 
@@ -567,11 +567,12 @@ async def get_or_create_session(
         # user already saw in the inbox topic.
         if db is not None:
             allowed_tools.append("mcp__openshrimp__read_inbound_event")
-        # Auto-approve read_images: it accepts only image ids that
-        # read_inbound_event or an allowed read_conversation already showed
-        # in this topic, so the approval it would ask for was already given.
-        if offers_read_images(db is not None, context.read_sources):
-            allowed_tools.append("mcp__openshrimp__read_images")
+        # Auto-approve read_attachments: it accepts only attachment ids
+        # that read_inbound_event or an allowed read_conversation already
+        # showed in this topic, so the approval it would ask for was already
+        # given.
+        if offers_read_attachments(db is not None, context.read_sources):
+            allowed_tools.append("mcp__openshrimp__read_attachments")
         # Auto-approve reply_inbound_event: it only exists in a topic spawned
         # by picking up an event and can only reach that one event, so the
         # scope binding is the approval boundary.

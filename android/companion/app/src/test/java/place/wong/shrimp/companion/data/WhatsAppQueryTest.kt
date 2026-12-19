@@ -320,8 +320,8 @@ class WhatsAppQueryTest {
     }
 
     @Test
-    fun `the image lookup reads only image rows`() {
-        assertTrue(WhatsAppQuery.IMAGE_BY_KEY.contains("m.message_type = 1"))
-        assertTrue(WhatsAppQuery.IMAGE_BY_KEY.contains("m.key_id = ?"))
+    fun `the media lookup reads only rows that carry a file`() {
+        assertTrue(WhatsAppQuery.MEDIA_BY_KEY.contains("m.message_type IN (1, 2, 3, 9, 13, 20)"))
+        assertTrue(WhatsAppQuery.MEDIA_BY_KEY.contains("m.key_id = ?"))
     }
 }

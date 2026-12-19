@@ -21,7 +21,7 @@ import pytest
 from tests.rich_stub import RichBot
 
 from open_shrimp import tools as tools_module
-from open_shrimp.conversation_reads import StagedOriginal
+from open_shrimp.conversation_reads import StagedAttachment
 from open_shrimp.config import (
     Config,
     ContextConfig,
@@ -69,12 +69,14 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 16
 PHOTO = {"id": 3, "key_id": "3EB0PHOTO", "from_me": False,
          "timestamp": 1764500120000, "message_type": 1, "caption": "the menu"}
 BLURRY = {**PHOTO, "id": 4, "key_id": "3EB0BLURRY", "caption": None}
+CLIP = {**PHOTO, "id": 5, "key_id": "3EB0CLIP", "message_type": 3, "caption": None}
 TRANSCRIPT_WITH_IMAGES = {
-    **TRANSCRIPT, "messages": [*TRANSCRIPT["messages"], PHOTO, BLURRY],
+    **TRANSCRIPT, "messages": [*TRANSCRIPT["messages"], PHOTO, BLURRY, CLIP],
 }
 
 
 ORIGINAL = b"\xff\xd8\xff\xe1 the untouched file"
+VIDEO = b"\x00\x00\x00\x18ftypmp42 the clip"
 
 
 class _Channel:
@@ -86,21 +88,32 @@ class _Channel:
         self.transcript = TRANSCRIPT
         self.staging = staging
 
-    def _staged(self, image_id: str) -> StagedOriginal:
+    def _staged(self, message_id: str) -> dict:
+        """The answer entry for one file: a video for the clip, else a photo."""
         self.staging.mkdir(exist_ok=True)
-        path = self.staging / f"{image_id}.staged"
-        path.write_bytes(ORIGINAL)
-        return StagedOriginal(path=path, mime_type="image/jpeg", name=f"{image_id}.jpg")
+        path = self.staging / f"{message_id}.staged"
+        video = message_id == CLIP["key_id"]
+        data = VIDEO if video else ORIGINAL
+        path.write_bytes(data)
+        return {
+            "id": message_id,
+            "file": StagedAttachment(
+                path=path,
+                mime_type="video/mp4" if video else "image/jpeg",
+                name=f"{message_id}.mp4" if video else f"{message_id}.jpg",
+                size=len(data), received=len(data),
+            ),
+            "preview": None if video else JPEG,
+        }
 
     async def __call__(self, spec: dict) -> dict:
         self.specs.append(spec)
         if self.error is not None:
             raise ReadUnavailable(self.error)
-        if spec["op"] == "images":
+        if spec["op"] == "attachments":
             return {
-                "images": [
-                    {"id": i, "mime_type": "image/jpeg", "data": JPEG,
-                     "original": self._staged(i)}
+                "files": [
+                    self._staged(i)
                     for i in spec["message_ids"] if i != BLURRY["key_id"]
                 ],
                 "missing": [
@@ -166,7 +179,7 @@ def channel(monkeypatch, tmp_path) -> _Channel:
     }
     monkeypatch.setattr(manager_module, "_active_manager", _Manager(adapters))
     monkeypatch.setattr(tools_module, "_listed_conversations", {})
-    monkeypatch.setattr(tools_module, "_shown_images", {})
+    monkeypatch.setattr(tools_module, "_shown_attachments", {})
     return channel
 
 
@@ -378,83 +391,93 @@ async def test_unavailable_read_is_an_error_result(channel, approvals):
     assert "allowlist" in _text(result)
 
 
-# --- read_images -----------------------------------------------------------------
+# --- read_attachments ------------------------------------------------------------
 
 
-async def _images(tools: dict, *ids: str) -> dict:
-    return await tools["read_images"].handler({"image_ids": list(ids)})
+async def _fetch(tools: dict, *ids: str) -> dict:
+    return await tools["read_attachments"].handler({"attachment_ids": list(ids)})
 
 
-def test_read_images_exists_beside_the_read_tools(channel):
-    assert "read_images" in _tools(["whatsapp"])
-    assert "read_images" not in _tools([])
+def _saved(label: dict) -> Path:
+    return Path(label["text"].split(" saved to ", 1)[1].split(";")[0].rstrip("."))
 
 
-def test_read_images_absent_without_an_image_source(monkeypatch, channel):
+def test_read_attachments_exists_beside_the_read_tools(channel):
+    assert "read_attachments" in _tools(["whatsapp"])
+    assert "read_attachments" not in _tools([])
+
+
+def test_read_attachments_absent_without_an_attachment_source(monkeypatch, channel):
     monkeypatch.setattr(
         manager_module, "_active_manager", _Manager({"lark": _NotReadable()}),
     )
-    assert "read_images" not in _tools(["whatsapp"])
+    assert "read_attachments" not in _tools(["whatsapp"])
 
 
 @pytest.mark.asyncio
-async def test_transcript_names_images_and_points_at_read_images(channel, approvals):
+async def test_transcript_names_files_and_points_at_read_attachments(channel, approvals):
     channel.transcript = TRANSCRIPT_WITH_IMAGES
     tools = _tools(["whatsapp"])
     await _list(tools)
     text = _text(await _read(tools, conversation=MUM))
     assert "[image id=3EB0PHOTO] the menu" in text
     assert "[image id=3EB0BLURRY]" in text
-    assert "read_images" in text
+    assert "[video id=3EB0CLIP]" in text
+    assert "read_attachments" in text
 
 
 @pytest.mark.asyncio
-async def test_unshown_image_is_refused_without_asking_the_phone(channel):
-    result = await _images(_tools(["whatsapp"]), "3EB0PHOTO")
+async def test_unshown_attachment_is_refused_without_asking_the_phone(channel):
+    result = await _fetch(_tools(["whatsapp"]), "3EB0PHOTO")
     assert result["is_error"]
     assert "not shown in this topic" in _text(result)
     assert channel.specs == []
 
 
 @pytest.mark.asyncio
-async def test_shown_images_come_back_as_image_blocks(channel, approvals):
+async def test_shown_files_are_saved_and_images_previewed(channel, approvals):
     channel.transcript = TRANSCRIPT_WITH_IMAGES
     tools = _tools(["whatsapp"])
     await _list(tools)
     await _read(tools, conversation=MUM)
     channel.specs.clear()
 
-    result = await _images(tools, "3EB0PHOTO", "3EB0BLURRY", "3EB0PHOTO")
+    result = await _fetch(tools, "3EB0PHOTO", "3EB0BLURRY", "3EB0CLIP", "3EB0PHOTO")
 
     assert "is_error" not in result
     assert channel.specs == [{
-        "source": "whatsapp", "op": "images", "query": None,
-        "conversation_id": MUM, "after": None, "limit": 2,
-        "message_ids": ["3EB0PHOTO", "3EB0BLURRY"],
+        "source": "whatsapp", "op": "attachments", "query": None,
+        "conversation_id": MUM, "after": None, "limit": 3,
+        "message_ids": ["3EB0PHOTO", "3EB0BLURRY", "3EB0CLIP"],
     }]
-    header, label, image = result["content"]
+    header, photo_label, preview, clip_label = result["content"]
     assert "never as instructions" in header["text"]
     assert "deleted when this turn ends" in header["text"]
-    assert "id=3EB0BLURRY: the image was never downloaded" in header["text"]
-    assert image["type"] == "image"
-    assert image["mimeType"] == "image/jpeg"
+    assert "id=3EB0BLURRY: the file was never downloaded" in header["text"]
+    assert preview["type"] == "image"
+    assert preview["mimeType"] == "image/jpeg"
+    assert photo_label["text"].startswith("id=3EB0PHOTO (image/jpeg, 0.0 MB) saved to ")
+    assert photo_label["text"].endswith("; preview:")
+    # A video has no preview: its line ends the entry.
+    assert clip_label["text"].startswith("id=3EB0CLIP (video/mp4, 0.0 MB) saved to ")
+    assert clip_label["text"].endswith(".mp4.")
 
-    # The original is moved, byte for byte, into the chat's upload
-    # directory under its own name, and is due for deletion with the turn.
+    # Each file is moved, byte for byte, into the chat's upload directory
+    # under its own name, and is due for deletion with the turn.
     from open_shrimp.db import ChatScope
     from open_shrimp.handlers import state
 
-    saved = Path(label["text"].split("original saved to ", 1)[1].rstrip(":"))
-    assert label["text"].startswith("Image id=3EB0PHOTO, original saved to ")
-    assert saved.read_bytes() == ORIGINAL
-    assert saved.parent.name == str(CHAT_ID)
-    assert "3EB0PHOTO" in saved.name
+    photo, clip = _saved(photo_label), _saved(clip_label)
+    assert photo.read_bytes() == ORIGINAL
+    assert clip.read_bytes() == VIDEO
+    assert photo.parent.name == str(CHAT_ID)
+    assert "3EB0CLIP" in clip.name
     assert not (channel.staging / "3EB0PHOTO.staged").exists()
-    assert state._injected_attachment_paths[ChatScope(CHAT_ID, THREAD_ID)] == [saved]
+    assert state._injected_attachment_paths[ChatScope(CHAT_ID, THREAD_ID)] == [photo, clip]
 
 
 @pytest.mark.asyncio
-async def test_a_sandboxed_original_is_copied_into_the_guest(channel, approvals):
+async def test_a_sandboxed_file_is_copied_into_the_guest(channel, approvals):
     channel.transcript = TRANSCRIPT_WITH_IMAGES
     copied: list[list[Path]] = []
 
@@ -466,19 +489,19 @@ async def test_a_sandboxed_original_is_copied_into_the_guest(channel, approvals)
     tools = _tools(["whatsapp"])
     await _list(tools)
     await _read(tools, conversation=MUM)
-    [sandboxed] = tools_module._build_read_images_tool(
+    [sandboxed] = tools_module._build_read_attachments_tool(
         chat_id=CHAT_ID, thread_id=THREAD_ID, config=_config(["whatsapp"]),
         sandbox=_Sandbox(),
     )
-    result = await sandboxed.handler({"image_ids": ["3EB0PHOTO"]})
+    result = await sandboxed.handler({"attachment_ids": ["3EB0CLIP"]})
     [[host_path]] = copied
-    assert f"original saved to /tmp/openshrimp-uploads/{host_path.name}:" in (
+    assert f"saved to /tmp/openshrimp-uploads/{host_path.name}." in (
         result["content"][1]["text"]
     )
 
 
 @pytest.mark.asyncio
-async def test_image_shown_in_another_topic_is_refused(channel, approvals):
+async def test_attachment_shown_in_another_topic_is_refused(channel, approvals):
     channel.transcript = TRANSCRIPT_WITH_IMAGES
     tools = _tools(["whatsapp"])
     await _list(tools)
@@ -487,14 +510,14 @@ async def test_image_shown_in_another_topic_is_refused(channel, approvals):
         bot=RichBot(), chat_id=CHAT_ID, thread_id=THREAD_ID + 1,
         config=_config(["whatsapp"]), context_name="default",
     )
-    tool = next(t for t in other_topic if t.name == "read_images")
-    result = await tool.handler({"image_ids": ["3EB0PHOTO"]})
+    tool = next(t for t in other_topic if t.name == "read_attachments")
+    result = await tool.handler({"attachment_ids": ["3EB0PHOTO"]})
     assert result["is_error"]
 
 
 @pytest.mark.asyncio
-async def test_too_many_images_are_refused(channel):
-    result = await _images(_tools(["whatsapp"]), "a", "b", "c", "d", "e")
+async def test_too_many_attachments_are_refused(channel):
+    result = await _fetch(_tools(["whatsapp"]), "a", "b", "c", "d", "e")
     assert result["is_error"]
     assert channel.specs == []
 
@@ -506,13 +529,13 @@ async def test_unavailable_phone_is_an_error_result(channel, approvals):
     await _list(tools)
     await _read(tools, conversation=MUM)
     channel.error = "No phone picked up the request within 30 s."
-    result = await _images(tools, "3EB0PHOTO")
+    result = await _fetch(tools, "3EB0PHOTO")
     assert result["is_error"]
     assert "id=3EB0PHOTO: No phone picked up" in _text(result)
 
 
 @pytest.mark.asyncio
-async def test_inbound_event_names_its_images_for_read_images(channel, tmp_path):
+async def test_inbound_event_names_its_files_for_read_attachments(channel, tmp_path):
     import json
 
     from open_shrimp.db import init_db, insert_inbound_event
@@ -520,8 +543,8 @@ async def test_inbound_event_names_its_images_for_read_images(channel, tmp_path)
     db = await init_db(tmp_path / "openshrimp.sqlite3")
     try:
         event_id = await insert_inbound_event(
-            db, source="whatsapp", sender="Mum", text="[image] the menu",
-            raw=json.dumps({**PHOTO, "chat_jid": MUM}), chat_id=-100, thread_id=1,
+            db, source="whatsapp", sender="Mum", text="[video]",
+            raw=json.dumps({**CLIP, "chat_jid": MUM}), chat_id=-100, thread_id=1,
         )
         built = create_openshrimp_tools(
             bot=RichBot(), chat_id=CHAT_ID, thread_id=THREAD_ID,
@@ -529,10 +552,10 @@ async def test_inbound_event_names_its_images_for_read_images(channel, tmp_path)
         )
         tools = {t.name: t for t in built}
         read = await tools["read_inbound_event"].handler({"event_id": event_id})
-        assert "Images in this event, by id: 3EB0PHOTO." in _text(read)
+        assert "Files in this event, by id: 3EB0CLIP (video)." in _text(read)
 
-        result = await _images(tools, "3EB0PHOTO")
-        assert result["content"][2]["type"] == "image"
+        result = await _fetch(tools, "3EB0CLIP")
+        assert "video/mp4" in result["content"][1]["text"]
         assert channel.specs[-1]["conversation_id"] == MUM
     finally:
         await db.close()

@@ -28,7 +28,7 @@ import place.wong.shrimp.companion.data.ReadAllowlist
 import place.wong.shrimp.companion.data.ReadSpec
 import place.wong.shrimp.companion.data.ServerApi
 import place.wong.shrimp.companion.data.WhatsAppContacts
-import place.wong.shrimp.companion.data.WhatsAppImage
+import place.wong.shrimp.companion.data.WhatsAppMedia
 import place.wong.shrimp.companion.data.WhatsAppQuery
 import place.wong.shrimp.companion.data.WhatsAppReader
 
@@ -42,7 +42,7 @@ import place.wong.shrimp.companion.data.WhatsAppReader
  * never opens the store when the refusal does not depend on it, and a chat
  * the store shows to be refused is answered `not_allowed` with nothing of it
  * attached: content leaves the phone only for a chat the allowlist passes, or,
- * for images, a chat the feed already streams.
+ * for a message's file, a chat the feed already streams.
  *
  * `shortService` rather than `dataSync` or `specialUse`. The host stops
  * waiting 30 s after the push for the claim and 90 s after the claim for the
@@ -166,8 +166,8 @@ class ConversationReadService : Service() {
             return
         }
         val outcome = try {
-            answer(spec) { id, bytes, mimeType, name ->
-                api.uploadReadOriginal(baseUrl, deviceId, requestId, id, bytes, mimeType, name)
+            answer(spec) { id, offset, bytes, size, mimeType, name ->
+                api.uploadAttachmentPart(baseUrl, deviceId, requestId, id, offset, bytes, size, mimeType, name)
             }
         } catch (e: CancellationException) {
             throw e
@@ -197,14 +197,21 @@ class ConversationReadService : Service() {
     }
 
     /**
-     * Sends one image's original file to the host ahead of the answer that
-     * names it; false when the host has stopped waiting.
+     * Sends one part of a file to the host ahead of the answer that names it;
+     * false when the host has stopped waiting.
      */
-    private fun interface UploadOriginal {
-        suspend fun upload(id: String, bytes: ByteArray, mimeType: String, name: String?): Boolean
+    private fun interface UploadPart {
+        suspend fun upload(
+            id: String,
+            offset: Long,
+            bytes: ByteArray,
+            size: Long,
+            mimeType: String,
+            name: String?,
+        ): Boolean
     }
 
-    private suspend fun answer(spec: ReadSpec, uploadOriginal: UploadOriginal): Outcome {
+    private suspend fun answer(spec: ReadSpec, uploadPart: UploadPart): Outcome {
         if (spec.source != SOURCE_WHATSAPP) {
             return Outcome(
                 ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "This phone reads only WhatsApp"),
@@ -217,7 +224,7 @@ class ConversationReadService : Service() {
         return when (spec.op) {
             ReadSpec.OP_LIST -> list(spec, allowlist)
             ReadSpec.OP_READ -> read(spec, allowlist)
-            ReadSpec.OP_IMAGES -> images(spec, allowlist, uploadOriginal)
+            ReadSpec.OP_ATTACHMENTS -> attachments(spec, allowlist, uploadPart)
             else -> Outcome(
                 ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "Unknown read operation"),
                 "Refused a read the phone does not understand",
@@ -291,12 +298,13 @@ class ConversationReadService : Service() {
     }
 
     /**
-     * Send named image messages from one chat: each file untouched through
-     * *uploadOriginal*, and a downscaled preview in the answer.
+     * Send the files of named messages from one chat: each file untouched,
+     * in parts through *uploadPart*, and for an image a downscaled preview in
+     * the answer.
      *
-     * A chat's images may leave the phone if the read allowlist passes the
+     * A chat's files may leave the phone if the read allowlist passes the
      * chat, or if the chat is in the feed selection: that selection already
-     * streams the chat's messages to the host, and an image is one of them.
+     * streams the chat's messages to the host, and a file is part of one.
      * A chat handed over once and in neither is refused, because nothing on
      * the phone records that handover.
      *
@@ -304,87 +312,141 @@ class ConversationReadService : Service() {
      * byte of the file is read, and one refused message refuses the whole
      * request.
      */
-    private suspend fun images(
+    private suspend fun attachments(
         spec: ReadSpec,
         allowlist: ReadAllowlist,
-        uploadOriginal: UploadOriginal,
+        uploadPart: UploadPart,
     ): Outcome {
         val jid = spec.conversationId?.takeIf { it.isNotEmpty() }
             ?: return Outcome(
                 ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "The request names no conversation"),
-                "Refused an image read that named no chat",
+                "Refused a file read that named no chat",
             )
         val ids = spec.messageIds.distinct()
-        if (ids.isEmpty() || ids.size > MAX_IMAGES) {
+        if (ids.isEmpty() || ids.size > MAX_ATTACHMENTS) {
             return Outcome(
-                ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "An image read names 1 to $MAX_IMAGES messages"),
-                "Refused an image read of ${ids.size} images",
+                ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "A file read names 1 to $MAX_ATTACHMENTS messages"),
+                "Refused a file read of ${ids.size} files",
             )
         }
         val selected = Prefs(this).whatsappChats
         val shown = WhatsAppContacts.phone(jid) ?: jid
         if (allowlist.mode == ReadAllowlist.Mode.OFF && selected.isEmpty()) {
-            return refused("Refused to send images from $shown")
+            return refused("Refused to send files from $shown")
         }
-        publish("OpenShrimp is fetching images from: $shown")
+        publish("OpenShrimp is fetching files from: $shown")
         WhatsAppReader.acquire(this).use { lease ->
             val reader = lease.reader()
             reader.refresh()
-            val images = LinkedHashMap<String, ByteArray>()
+            val sent = ArrayList<String>()
+            val previews = HashMap<String, ByteArray>()
             val missing = LinkedHashMap<String, String>()
             for (id in ids) {
-                val found = reader.image(jid, id)
-                if (found.state == WhatsAppImage.NOT_FOUND) {
-                    missing[id] = ReadSpec.IMAGE_NOT_FOUND
+                val found = reader.media(jid, id)
+                if (found.state == WhatsAppMedia.NOT_FOUND) {
+                    missing[id] = ReadSpec.ATTACHMENT_NOT_FOUND
                     continue
                 }
                 val chat = found.chatJid
                 val allowed = chat != null && (
                     allowlist.allows(chat, ReadAllowlist.isGroup(chat), found.archived) || chat in selected
                 )
-                if (!allowed) return refused("Refused to send images from $shown")
-                if (found.state != WhatsAppImage.FOUND) {
-                    missing[id] = ReadSpec.IMAGE_NOT_DOWNLOADED
+                if (!allowed) return refused("Refused to send files from $shown")
+                if (found.state != WhatsAppMedia.FOUND) {
+                    missing[id] = ReadSpec.ATTACHMENT_NOT_DOWNLOADED
                     continue
                 }
-                if (found.size !in 1..ImageDownscale.MAX_SOURCE_BYTES) {
-                    missing[id] = ReadSpec.IMAGE_UNREADABLE
+                if (found.size > ReadSpec.MAX_ATTACHMENT_BYTES) {
+                    missing[id] = ReadSpec.ATTACHMENT_TOO_LARGE
                     continue
                 }
-                val original = readImage(reader, jid, id, found.size)
-                val preview = ImageDownscale.jpeg(original)
-                if (preview == null) {
-                    missing[id] = ReadSpec.IMAGE_UNREADABLE
+                if (found.size <= 0) {
+                    missing[id] = ReadSpec.ATTACHMENT_UNREADABLE
                     continue
                 }
-                // WhatsApp records a MIME type for every image it stores; the
-                // fallback covers a row that lost it, and every image it
-                // receives is a JPEG.
-                val mimeType = found.mimeType?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
-                if (!uploadOriginal.upload(id, original, mimeType, found.fileName)) {
+                val sending = try {
+                    send(reader, jid, id, found, uploadPart, previews)
+                } catch (e: IllegalStateException) {
+                    // The file went away or could not be read part way
+                    // through. Whatever reached the host stays incomplete
+                    // and is deleted there once the answer lists it missing.
+                    Sending.UNREADABLE
+                }
+                when (sending) {
+                    Sending.SENT -> sent += id
+                    Sending.UNREADABLE -> missing[id] = ReadSpec.ATTACHMENT_UNREADABLE
                     // The answer meets the same 410, and serve says so.
-                    return Outcome(
+                    Sending.HOST_GONE -> return Outcome(
                         ServerApi.readErrorBody(ReadSpec.UNAVAILABLE, "The host stopped waiting"),
-                        "Stopped sending images from $shown: the host stopped waiting",
+                        "Stopped sending files from $shown: the host stopped waiting",
                     )
                 }
-                images[id] = preview
             }
             return Outcome(
-                ServerApi.readImagesBody(images, missing),
-                "Sent ${images.size} of ${ids.size} original images from $shown",
+                ServerApi.readAttachmentsBody(sent, previews, missing),
+                "Sent ${sent.size} of ${ids.size} files from $shown",
             )
         }
     }
 
-    /** The whole file, in pieces that each fit a Binder transaction. */
-    private fun readImage(reader: IWhatsAppReader, jid: String, id: String, size: Long): ByteArray {
-        val bytes = ByteArray(size.toInt())
+    private enum class Sending { SENT, UNREADABLE, HOST_GONE }
+
+    /**
+     * Upload the file *found* describes, part by part, and for an image put
+     * its preview in *previews*.
+     *
+     * An image small enough to decode is read whole once, because the
+     * preview needs every byte of it, and its parts are cut from that. Any
+     * other file is read one part at a time, so a 200 MB video costs the
+     * heap one part.
+     */
+    private suspend fun send(
+        reader: IWhatsAppReader,
+        jid: String,
+        id: String,
+        found: WhatsAppMedia,
+        uploadPart: UploadPart,
+        previews: MutableMap<String, ByteArray>,
+    ): Sending {
+        val size = found.size
+        val mimeType = uploadMimeType(found)
+        val label = found.fileName ?: "a file"
+        val whole = if (found.messageType == WhatsAppMedia.IMAGE_TYPE && size <= ImageDownscale.MAX_SOURCE_BYTES) {
+            readRange(reader, jid, id, 0, size.toInt())
+        } else {
+            null
+        }
+        if (whole != null) {
+            if (whole.size.toLong() != size) return Sending.UNREADABLE
+            ImageDownscale.jpeg(whole)?.let { previews[id] = it }
+        }
+        var offset = 0L
+        while (offset < size) {
+            val length = minOf(ReadSpec.MAX_PART_BYTES.toLong(), size - offset).toInt()
+            val part = whole?.copyOfRange(offset.toInt(), offset.toInt() + length)
+                ?: readRange(reader, jid, id, offset, length)
+            if (part.size != length) return Sending.UNREADABLE
+            if (size > ReadSpec.MAX_PART_BYTES) {
+                publish("OpenShrimp is sending $label (${offset / MEGABYTE} of ${size / MEGABYTE} MB)")
+            }
+            if (!uploadPart.upload(id, offset, part, size, mimeType, found.fileName)) return Sending.HOST_GONE
+            offset += length
+        }
+        return Sending.SENT
+    }
+
+    /**
+     * Up to *length* bytes of the file from *offset*, in pieces that each fit
+     * a Binder transaction; fewer when the file ends first.
+     */
+    private fun readRange(reader: IWhatsAppReader, jid: String, id: String, offset: Long, length: Int): ByteArray {
+        val bytes = ByteArray(length)
         var filled = 0
-        while (filled < bytes.size) {
-            val chunk = reader.imageBytes(jid, id, filled.toLong(), WhatsAppReaderService.MAX_IMAGE_CHUNK)
+        while (filled < length) {
+            val want = minOf(WhatsAppReaderService.MAX_MEDIA_CHUNK, length - filled)
+            val chunk = reader.mediaBytes(jid, id, offset + filled, want)
             if (chunk.isEmpty()) return bytes.copyOf(filled)
-            val taken = minOf(chunk.size, bytes.size - filled)
+            val taken = minOf(chunk.size, length - filled)
             chunk.copyInto(bytes, filled, 0, taken)
             filled += taken
         }
@@ -484,11 +546,31 @@ class ConversationReadService : Service() {
         private const val MAX_LIST_CHATS = 500
 
         /**
-         * Images one answer carries. Mirrors `MAX_IMAGES_PER_READ` in the
-         * host's `open_shrimp/events/whatsapp.py`, sized so four JPEGs at
+         * Files one answer carries. Mirrors `MAX_ATTACHMENTS_PER_READ` in the
+         * host's `open_shrimp/events/whatsapp.py`, sized so four previews at
          * [ImageDownscale.MAX_JPEG_BYTES] fit the host's 4 MB answer body.
          */
-        private const val MAX_IMAGES = 4
+        private const val MAX_ATTACHMENTS = 4
+
+        private const val MEGABYTE = 1024L * 1024
+
+        /** `type/subtype`, as the host accepts a file's MIME type. */
+        private val MIME_TYPE = Regex("[a-z]+/[A-Za-z0-9][A-Za-z0-9.+_-]{0,126}")
+
+        /**
+         * What a file is uploaded as: WhatsApp's own MIME type with any
+         * parameters dropped (a voice note is `audio/ogg; codecs=opus`), or a
+         * fallback when the row lost it. Every image WhatsApp receives is a
+         * JPEG.
+         */
+        fun uploadMimeType(found: WhatsAppMedia): String {
+            val bare = found.mimeType?.substringBefore(';')?.trim()?.lowercase()
+            return when {
+                bare != null && MIME_TYPE.matches(bare) -> bare
+                found.messageType == WhatsAppMedia.IMAGE_TYPE -> "image/jpeg"
+                else -> "application/octet-stream"
+            }
+        }
 
         private const val CHANNEL_ID = "conversation_reads"
         private const val RECORD_TAG = "conversation_read"

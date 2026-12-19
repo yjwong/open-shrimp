@@ -45,17 +45,17 @@ Every read asks for approval. The read card has no session option, and no approv
 
 Until you answer the card, nothing is sent to the phone. A [scheduled task](/guides/scheduled-tasks/) that tries to read a chat while you're away waits on the card until the task's own timeout ends it, and nothing is read.
 
-## Images
+## Photos, videos and files
 
-A photo in a chat reaches the agent as a placeholder line such as `[image id=3EB0C7A1F2] the menu`, with its caption. To get the photo itself, the agent passes the id to `read_images`, at most four per call. Photos in a WhatsApp feed event work the same way: `read_inbound_event` lists the event's image ids.
+A photo, video, voice note, GIF, sticker or document in a chat reaches the agent as a placeholder line with an id, such as `[image id=3EB0C7A1F2] the menu`, `[video id=3EB0D41A9C]` or `[document: invoice.pdf id=3EB0E2B7F0]`, with its caption. To get the file itself, the agent passes the id to `read_attachments`, at most four per call. Files in a WhatsApp feed event work the same way: `read_inbound_event` lists the event's attachment ids.
 
-For each photo, the phone sends two things. The agent looks at a preview downscaled to 1568 pixels on its long side. The original file arrives unchanged, byte for byte, and is saved where the agent can work with it, for instance to upload it to Google Photos. It lands in the chat's upload folder, or inside the VM for a sandboxed context, and is deleted when the turn ends, like a photo you send the bot yourself. Ask for the upload in the same message as the read.
+Every file arrives unchanged, byte for byte, and is saved where the agent can work with it, for instance to cut a clip out of a video with ffmpeg or to upload a photo to Google Photos. It lands in the chat's upload folder, or inside the VM for a sandboxed context, and is deleted when the turn ends, like a file you send the bot yourself. Ask for the upload in the same message as the read. For a photo, the agent also looks at a preview downscaled to 1568 pixels on its long side.
 
-"Original" means the file WhatsApp kept on your phone. WhatsApp recompresses a photo sent at standard quality, and strips its location and camera details, before you receive it. Only a photo sent in HD arrives close to the sender's full quality. Files over 32 MB are not sent.
+"Unchanged" means the file WhatsApp kept on your phone. WhatsApp recompresses a photo or video sent at standard quality, and strips a photo's location and camera details, before you receive it. Only media sent in HD arrives close to the sender's full quality. Files over 256 MB are not sent. The phone has three minutes from the request to send everything, so a large video on a slow mobile link can run out of time; ask for one file at a time if that happens.
 
-`read_images` has no approval card of its own. It only accepts ids that an allowed read or a picked-up event already showed in the same topic, so the photo belongs to a message the agent has already been given. The phone checks again before sending: the chat must pass the read allowlist below, or be one of the chats you picked for the feed.
+`read_attachments` has no approval card of its own. It only accepts ids that an allowed read or a picked-up event already showed in the same topic, so the file belongs to a message the agent has already been given. The phone checks again before sending: the chat must pass the read allowlist below, or be one of the chats you picked for the feed.
 
-A photo WhatsApp never downloaded, or one you have since deleted from the phone, comes back as unavailable. Photos only travel when the agent asks. Nothing about them is uploaded with the feed or a handover.
+A file WhatsApp never downloaded, or one you have since deleted from the phone, comes back as unavailable. Files only travel when the agent asks. Nothing about them is uploaded with the feed or a handover. Contacts and locations have no file and stay as placeholders.
 
 ## Choosing what the phone will share
 

@@ -179,15 +179,18 @@ class ConversationList:
 
 
 @dataclass(frozen=True)
-class ImageRef:
-    """One image message a transcript or event named, as it can be fetched.
+class AttachmentRef:
+    """One message with a file, as a transcript or event named it.
 
-    ``image_id`` is what the rendered text shows the agent; the pair is what
-    the source needs to find the image again.
+    ``attachment_id`` is what the rendered text shows the agent; the pair of
+    it and ``conversation_id`` is what the source needs to find the file
+    again.  ``kind`` is the placeholder's word for it ("image", "video",
+    "document"), shown beside the id.
     """
 
     conversation_id: str
-    image_id: str
+    attachment_id: str
+    kind: str
 
 
 @dataclass(frozen=True)
@@ -195,42 +198,43 @@ class ConversationRead:
     """One conversation's messages, rendered as a transcript.
 
     ``truncated`` is True when messages exist that the limit left out.
-    ``images`` are the image messages the transcript shows by id.
+    ``attachments`` are the messages with files the transcript shows by id.
     """
 
     conversation_id: str
     name: str | None
     text: str
     truncated: bool
-    images: tuple[ImageRef, ...] = ()
+    attachments: tuple[AttachmentRef, ...] = ()
 
 
 @dataclass(frozen=True)
-class FetchedImage:
-    """One image: a preview to look at, and the untouched file on disk.
+class FetchedAttachment:
+    """One message's file, untouched on disk, and a preview if it is an image.
 
-    ``data`` is the preview's bytes, small enough for a tool result.
-    ``original_path`` is the file exactly as the source holds it, staged on
-    the host; whoever receives this owns it and must move or delete it.
+    ``path`` is the file exactly as the source holds it, staged on the host;
+    whoever receives this owns it and must move or delete it.  ``preview``
+    is a downscaled JPEG small enough for a tool result, present only for an
+    image the source could decode.
     """
 
-    image_id: str
+    attachment_id: str
+    path: Path
     mime_type: str
-    data: bytes
-    original_path: Path
-    original_mime_type: str
-    original_name: str | None
+    name: str | None
+    size: int
+    preview: bytes | None = None
 
 
 @dataclass(frozen=True)
-class ImageRead:
-    """What a fetch of several images produced.
+class AttachmentRead:
+    """What a fetch of several attachments produced.
 
     Every requested id lands in exactly one of the two: ``missing`` maps an
-    id to the sentence saying why it has no bytes.
+    id to the sentence saying why it has no file.
     """
 
-    images: list[FetchedImage]
+    attachments: list[FetchedAttachment]
     missing: dict[str, str]
 
 
@@ -262,24 +266,25 @@ class SupportsRead(Protocol):
 
 
 @runtime_checkable
-class SupportsImages(Protocol):
-    """Optional adapter capability: fetch the images messages carried.
+class SupportsAttachments(Protocol):
+    """Optional adapter capability: fetch the files messages carried.
 
-    Event text and transcripts stand an image in with a placeholder; the
-    bytes stay at the source until an agent asks for named ones.
-    ``event_images`` finds the images a stored event's ``raw`` payload names,
-    so the tool layer can accept exactly those ids.  ``read_images`` raises
-    :class:`ReadUnavailable` when the source cannot answer at all, and reports
-    a single image it could not produce in ``ImageRead.missing``.
+    Event text and transcripts stand a file in with a placeholder; the bytes
+    stay at the source until an agent asks for named ones.
+    ``event_attachments`` finds the files a stored event's ``raw`` payload
+    names, so the tool layer can accept exactly those ids.
+    ``read_attachments`` raises :class:`ReadUnavailable` when the source
+    cannot answer at all, and reports a single file it could not produce in
+    ``AttachmentRead.missing``.
 
-    ``max_images_per_read`` is the most ids one ``read_images`` call may
-    name; callers enforce it.
+    ``max_attachments_per_read`` is the most ids one ``read_attachments``
+    call may name; callers enforce it.
     """
 
-    max_images_per_read: int
+    max_attachments_per_read: int
 
-    def event_images(self, raw: dict) -> list[ImageRef]: ...
+    def event_attachments(self, raw: dict) -> list[AttachmentRef]: ...
 
-    async def read_images(
-        self, conversation_id: str, image_ids: list[str]
-    ) -> ImageRead: ...
+    async def read_attachments(
+        self, conversation_id: str, attachment_ids: list[str]
+    ) -> AttachmentRead: ...

@@ -164,14 +164,14 @@ def test_media_rows_render_as_placeholders_with_their_caption():
     assert line == "[2026-08-10 14:02] Mak: [image id=3EB0ABC] here's the place"
 
 
-def test_document_placeholder_carries_the_filename():
+def test_document_placeholder_carries_the_filename_and_id():
     rows = [
         make_row(
             message_type=9, text=None, file_path="Media/Documents/receipt-2026.pdf"
         )
     ]
     line = render_transcript(DIRECT_CHAT, rows, truncated=False).splitlines()[2]
-    assert line == "[2026-08-10 14:02] Mak: [document: receipt-2026.pdf]"
+    assert line == "[2026-08-10 14:02] Mak: [document: receipt-2026.pdf id=3EB0ABC]"
 
 
 def test_unknown_types_are_left_out_of_the_transcript():

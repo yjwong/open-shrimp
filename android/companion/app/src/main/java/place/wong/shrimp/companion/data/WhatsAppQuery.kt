@@ -303,20 +303,23 @@ object WhatsAppQuery {
     """
 
     /**
-     * One image message, found by its key within the chat a JID names.
+     * One message with a file, found by its key within the chat a JID names.
      *
      * The JID is matched raw or through `jid_map`, because the host names a
      * chat by what its rows carry — the phone JID a LID chat resolves to —
      * while the chat row itself may be keyed by the LID. The chat is resolved
      * first so the message is found by a seek on `chat_row_id` rather than a
-     * walk of every message's key. Only type 1 rows answer: an id for a video
-     * or a document reads as not found rather than as some other file.
+     * walk of every message's key. Only the types the host draws as a file
+     * answer (`ATTACHMENT_KINDS` in its `open_shrimp/events/whatsapp.py`):
+     * image, voice note, video, document, GIF and sticker. An id for a
+     * contact or a location reads as not found.
      *
      * Bind as `(jid, jid, keyId)`.
      */
-    const val IMAGE_BY_KEY = """
+    const val MEDIA_BY_KEY = """
         SELECT cj.raw_string AS chat_jid,
                COALESCE(c.archived, 0) AS archived,
+               m.message_type,
                mm.file_path, mm.mime_type
         FROM message m
         JOIN chat c ON c._id = m.chat_row_id
@@ -329,7 +332,7 @@ object WhatsAppQuery {
                 LEFT JOIN jid p2 ON p2._id = m2.jid_row_id
                 WHERE j2.raw_string = ? OR p2.raw_string = ?)
           AND m.key_id = ?
-          AND m.message_type = 1
+          AND m.message_type IN (1, 2, 3, 9, 13, 20)
         LIMIT 1
     """
 
