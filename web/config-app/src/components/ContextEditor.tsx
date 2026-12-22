@@ -303,7 +303,7 @@ export default function ContextEditor({
                 list="model-options"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
-                placeholder={`${defaultLabel(effectiveBackend)}, or e.g. claude-opus-4-8`}
+                placeholder={`${defaultLabel(effectiveBackend)}, or e.g. claude-opus-5-5`}
               />
               <datalist id="model-options">
                 {MODELS.map((m) => (

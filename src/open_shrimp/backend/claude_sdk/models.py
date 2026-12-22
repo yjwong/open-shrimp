@@ -17,16 +17,16 @@ from open_shrimp.backend.protocol import ModelChoice
 MODEL_CHOICES: tuple[ModelChoice, ...] = (
     ModelChoice(
         "fable",
-        "claude-fable-5-1",
+        "claude-fable-5-2",
         "Most capable for your hardest and longest-running tasks",
     ),
-    ModelChoice("opus", "claude-opus-5-5", "Best for everyday, complex tasks"),
+    ModelChoice("opus", "claude-opus-5-6", "Best for everyday, complex tasks"),
     ModelChoice(
         "sonnet",
-        "claude-sonnet-5-5",
+        "claude-sonnet-5-6",
         "Efficient for routine tasks, recommended for most coding",
     ),
-    ModelChoice("haiku", "claude-haiku-4-5", "Fastest for quick answers"),
+    ModelChoice("haiku", "claude-haiku-5-5", "Fastest for quick answers"),
 )
 
 _BY_ALIAS: dict[str, str] = {c.alias: c.model_id for c in MODEL_CHOICES}
@@ -34,17 +34,22 @@ _BY_ALIAS: dict[str, str] = {c.alias: c.model_id for c in MODEL_CHOICES}
 # IDs accepted without a warning beyond the ones the aliases already name.
 _ALSO_KNOWN: frozenset[str] = frozenset(
     {
+        "claude-fable-5-1",
         "claude-fable-5",
+        "claude-mythos-5-2",
         "claude-mythos-5-1",
         "claude-mythos-5",
+        "claude-opus-5-5",
         "claude-opus-5",
         "claude-opus-4-8",
         "claude-opus-4-7",
         "claude-opus-4-6",
         "claude-opus-4-5",
+        "claude-sonnet-5-5",
         "claude-sonnet-5",
         "claude-sonnet-4-6",
         "claude-sonnet-4-5",
+        "claude-haiku-4-5",
     }
 )
 

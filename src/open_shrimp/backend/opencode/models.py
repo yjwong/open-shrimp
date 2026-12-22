@@ -21,7 +21,7 @@ Claude is usually either a subscription already paid for or a bill being cut.
 ($10/$50 against $2/$10 per million), and Sol is the tier this row has always
 named.  The id carries its tier because OpenAI has shipped bare ids such as
 ``gpt-5.6`` as pointers at one tier, and the config records the tier for the
-same reason ``MODEL_CHOICES`` records ``claude-opus-5-5``: what a pointer
+same reason ``MODEL_CHOICES`` records ``claude-opus-5-6``: what a pointer
 resolves to is somebody else's to change.
 """
 
