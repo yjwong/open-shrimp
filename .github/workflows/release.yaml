@@ -139,7 +139,10 @@ jobs:
       matrix:
         include:
           # open-shrimp
-          - os: ubuntu-latest
+          # The Linux entries pin their runner because a binary needs at least
+          # the glibc symbols it was linked against: `ubuntu-latest` moves to
+          # newer releases and would drop hosts still on 24.04 (glibc 2.39).
+          - os: ubuntu-24.04
             artifact: openshrimp-linux-x86_64
             dist_artifact: dist-openshrimp
             exec_code: "from open_shrimp.main import main; main()"
@@ -171,7 +174,7 @@ jobs:
             rustflags: "-C target-feature=+crt-static"
             features: "hcs"
           # moonshine-stt
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             artifact: moonshine-stt-linux-x86_64
             dist_artifact: dist-moonshine-stt
             exec_code: "from moonshine_stt.main import main; main()"
@@ -328,7 +331,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Pinned for the same glibc floor as the build-binary entries.
+          - os: ubuntu-24.04
             arch: x86_64
             artifact: virtiofsd-linux-x86_64
           - os: ubuntu-24.04-arm
