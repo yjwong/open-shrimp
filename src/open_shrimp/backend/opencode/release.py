@@ -22,17 +22,17 @@ import platform
 import shlex
 
 #: The opencode release every host and every guest installs.
-OPENCODE_VERSION = "1.18.29"
+OPENCODE_VERSION = "1.19.6"
 
 #: sha256 of each release asset, keyed by the platform slug in its name.
 #: Regenerate with ``scripts/bump_opencode.py``; never edit by hand.
 OPENCODE_CHECKSUMS: dict[str, str] = {
-    "linux-x64": "ea800b7ff56226b70952126c9fc1e2517ca4c4b5682fd9d3f9e87449697a1194",
-    "linux-arm64": "70baf769395ca4e7a68924026530c390eace194f3b7e4919d4efcb2aa2eed3c0",
-    "darwin-x64": "9858853e7bacdbbd22c2d70c377e009dc4b354dd04f5588705411e7afb89fd2d",
-    "darwin-arm64": "fe764f7f360c584a83e18dd5f23fb1a6b2725f5ee8854b0252fe558f7798e946",
-    "windows-x64": "b32618aa3d1415f6e4f473aec248edef25759203fb707d7d968359d86d4a35ee",
-    "windows-arm64": "f953f0f0f5263d723ff4ea6141d5aa094d4941cf2f5d9179fc66eb0eb2d9524b",
+    "linux-x64": "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057",
+    "linux-arm64": "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac",
+    "darwin-x64": "39aabb10005059f80f007a119a33405dcd46325300993eb6cbcc961c7243dd31",
+    "darwin-arm64": "c0be3f34dde2fdcb31b25120f303c6ed5b69b828f16e5e0fbecff21a882adda1",
+    "windows-x64": "fa31c9ec0bac7611ab12699ef8e2fc4c173fb95ac977b09b189b255b8f559bcc",
+    "windows-arm64": "dc72cf0cc9d5b434607e83efc4d172b19020bbc749842681fa195a4c051a4deb",
 }
 
 _DOWNLOAD_BASE = "https://github.com/anomalyco/opencode/releases/download"

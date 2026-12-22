@@ -8,7 +8,11 @@ So the table is produced by downloading all six assets and hashing them, which
 is six manual downloads per bump without this.
 
     scripts/bump_opencode.py            # the latest release
-    scripts/bump_opencode.py 1.18.23    # a specific one
+    scripts/bump_opencode.py 1.19.6     # a specific one
+
+A release from another major is refused unless ``--major`` is passed: opencode
+2 serves its API under ``/api``, so ``backend/opencode/client.py`` gets a 405
+from every ``POST /session`` against it.
 
 Each asset is hashed as it streams, so ~340 MB crosses the wire and nothing
 lands on disk.
@@ -105,6 +109,17 @@ def rewrite(version: str, checksums: dict[str, str]) -> None:
     _RELEASE_PY.write_text(source, encoding="utf-8")
 
 
+def check_major(version: str, pinned: str) -> None:
+    """Exit when *version* is from a different major than *pinned*."""
+    major = pinned.split(".")[0]
+    if version.split(".")[0] != major:
+        raise SystemExit(
+            f"opencode {version} is not a {major}.x release, and the client "
+            f"speaks the {major}.x API. Name a {major}.x version, or pass "
+            f"--major once backend/opencode/ has been ported."
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -112,10 +127,17 @@ def main() -> None:
         nargs="?",
         help="the release to pin, without the leading v (default: the latest)",
     )
+    parser.add_argument(
+        "--major",
+        action="store_true",
+        help="allow a release from a different major than the current pin",
+    )
     args = parser.parse_args()
 
     release = _release_module()
     version = (args.version or latest_version()).lstrip("v")
+    if not args.major:
+        check_major(version, release.OPENCODE_VERSION)
     print(f"Pinning opencode {version}")
     print(f"Changelog: {_RELEASE_PAGE.format(version=version)}")
 
