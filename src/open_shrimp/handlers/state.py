@@ -8,7 +8,9 @@ avoids circular imports.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -324,6 +326,47 @@ def has_pending_approval(scope: ChatScope) -> bool:
 def take_pending_approvals(scope: ChatScope) -> list[PendingApproval]:
     """Remove and return every live card for *scope*."""
     return _pending_approvals.pop(scope, [])
+
+
+#: How many prompts outside ``_pending_approvals`` each scope is parked on.
+#: Teardown cancels what is registered there; a ``host_bash`` card must
+#: instead run to its own timeout so the outcome reaches the sudo audit log.
+_user_waits: dict[ChatScope, int] = {}
+
+
+@contextlib.contextmanager
+def waiting_on_user(scope: ChatScope) -> Iterator[None]:
+    """Mark *scope* as parked on the user for the duration of the block."""
+    _user_waits[scope] = _user_waits.get(scope, 0) + 1
+    try:
+        yield
+    finally:
+        _user_waits[scope] -= 1
+        if not _user_waits[scope]:
+            del _user_waits[scope]
+
+
+def is_waiting_on_user(scope: ChatScope) -> bool:
+    """Whether anything in *scope* needs the user before it can go on."""
+    return (
+        scope in _user_waits
+        or has_pending_approval(scope)
+        or any(
+            q.scope == scope and not q.future.done()
+            for q in _question_states.values()
+        )
+    )
+
+
+def busy_scopes() -> set[ChatScope]:
+    """Every scope with a live task, a background task or an open prompt."""
+    return {
+        *_running_tasks,
+        *_active_bg_tasks,
+        *_pending_approvals,
+        *_user_waits,
+        *(q.scope for q in _question_states.values()),
+    }
 
 
 # ---------------------------------------------------------------------------

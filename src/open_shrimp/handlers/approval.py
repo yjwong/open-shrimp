@@ -38,6 +38,7 @@ from open_shrimp.handlers.state import (
     release_pending_approval,
     RESOLVED_VIA_ANDROID,
     take_pending_approvals,
+    waiting_on_user,
 )
 from open_shrimp.markdown import (
     RICH_MAX_BODY,
@@ -573,7 +574,8 @@ async def _send_host_bash_approval(
     ))
 
     try:
-        approved = await future
+        with waiting_on_user(ChatScope(chat_id=chat_id, thread_id=thread_id)):
+            approved = await future
     finally:
         timer.cancel()
         countdown_task.cancel()

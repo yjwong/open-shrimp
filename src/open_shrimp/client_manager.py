@@ -32,6 +32,7 @@ from open_shrimp.backend.protocol import Backend, BackendClient, BackendOptions
 from open_shrimp.backend.types import (
     AssistantMessage,
     ResultMessage,
+    StreamEvent,
     SystemMessage,
 )
 
@@ -824,10 +825,9 @@ async def get_or_create_session(
         system_prompt_parts.append(
             "This conversation is in a Telegram forum topic. "
             "After your first response, use the edit_topic tool to set "
-            "a concise title (max 128 chars) summarizing the conversation, "
-            "and optionally an icon using a standard emoji (e.g. 📝, 🔥, "
-            "🤖, 💬). If the topic changes significantly later, update "
-            "the title again."
+            "a concise title (max 128 chars) summarizing the conversation. "
+            "If the topic changes significantly later, update the title "
+            "again."
         )
 
     # Read here, where the prompt is built, so the session's ``quiet`` and
@@ -1401,8 +1401,15 @@ async def receive_events(
             if sid:
                 session.session_id = sid
         elif isinstance(message, AssistantMessage):
-            if message.message_id and message.parent_tool_use_id is None:
-                session.last_message_id = message.message_id
+            if message.parent_tool_use_id is None:
+                # The agent also starts turns nobody submitted, to report on
+                # a finished background task.
+                session.in_turn = True
+                if message.message_id:
+                    session.last_message_id = message.message_id
+        elif isinstance(message, StreamEvent):
+            if message.parent_tool_use_id is None:
+                session.in_turn = True
         elif isinstance(message, ResultMessage):
             if message.session_id:
                 session.session_id = message.session_id

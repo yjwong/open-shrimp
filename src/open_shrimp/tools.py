@@ -1029,7 +1029,7 @@ def create_openshrimp_tools(
 
     # --- edit_topic (forum topics only) ---
     # Only register this tool when the chat is a forum topic, so Claude
-    # can set/update the thread title and/or icon.
+    # can set/update the thread title.  The icon belongs to topic_status.
     tools_list: list[OpenShrimpTool] = [
         OpenShrimpTool(
             name="send_file",
@@ -1047,23 +1047,6 @@ def create_openshrimp_tools(
     ]
 
     if thread_id is not None:
-        # Cache for emoji -> custom_emoji_id mapping, populated lazily.
-        _emoji_map: dict[str, str] | None = None
-
-        async def _get_emoji_map() -> dict[str, str]:
-            nonlocal _emoji_map
-            if _emoji_map is None:
-                stickers = await bot.get_forum_topic_icon_stickers()
-                _emoji_map = {
-                    s.emoji: s.custom_emoji_id
-                    for s in stickers
-                    if s.emoji and s.custom_emoji_id
-                }
-                logger.info(
-                    "Loaded %d forum topic icon stickers", len(_emoji_map),
-                )
-            return _emoji_map
-
         _edit_topic_schema = {
             "type": "object",
             "properties": {
@@ -1074,62 +1057,18 @@ def create_openshrimp_tools(
                         "short, descriptive summary (max 128 characters)."
                     ),
                 },
-                "icon": {
-                    "type": "string",
-                    "description": (
-                        "A standard emoji to use as the topic icon "
-                        '(e.g. "📝", "🔥", "🤖"). Pass an empty '
-                        "string to remove the icon. If omitted, the "
-                        "current icon is kept."
-                    ),
-                },
             },
+            "required": ["title"],
         }
 
         async def edit_topic(args: dict[str, Any]) -> dict[str, Any]:
-            title = args.get("title", "").strip() or None
-            icon = args.get("icon")
-
-            if title is not None and len(title) > 128:
-                title = title[:128]
-
-            if title is None and icon is None:
-                return _text_result(
-                    "Error: at least one of title or icon is required.",
-                    is_error=True,
-                )
-
-            # Resolve emoji to custom_emoji_id.
-            icon_custom_emoji_id: str | None = None
-            if icon is not None:
-                if icon == "":
-                    # Empty string = remove icon.
-                    icon_custom_emoji_id = ""
-                else:
-                    emoji_map = await _get_emoji_map()
-                    icon_custom_emoji_id = emoji_map.get(icon)
-                    if icon_custom_emoji_id is None:
-                        # List some available options for the agent.
-                        sample = list(emoji_map.keys())[:20]
-                        return _text_result(
-                            f"Error: emoji {icon!r} is not available as a "
-                            f"topic icon. Some available emoji: "
-                            f"{' '.join(sample)}",
-                            is_error=True,
-                        )
-
-            # Build kwargs — only pass what was requested.
-            edit_kwargs: dict[str, Any] = {}
-            if title is not None:
-                edit_kwargs["name"] = title
-            if icon_custom_emoji_id is not None:
-                edit_kwargs["icon_custom_emoji_id"] = icon_custom_emoji_id
+            title = args.get("title", "").strip()[:128]
+            if not title:
+                return _text_result("Error: title is required.", is_error=True)
 
             try:
                 await bot.edit_forum_topic(
-                    chat_id=chat_id,
-                    message_thread_id=thread_id,
-                    **edit_kwargs,
+                    chat_id=chat_id, message_thread_id=thread_id, name=title,
                 )
             except Exception as exc:
                 logger.exception(
@@ -1140,30 +1079,19 @@ def create_openshrimp_tools(
                     f"Error editing topic: {exc}", is_error=True,
                 )
 
-            parts = []
-            if title is not None:
-                parts.append(f"title={title!r}")
-            if icon is not None:
-                parts.append(
-                    f"icon={icon!r}" if icon else "icon removed",
-                )
-            summary = ", ".join(parts)
             logger.info(
-                "Edited topic (%s) in chat %d thread %d",
-                summary, chat_id, thread_id,
+                "Edited topic (title=%r) in chat %d thread %d",
+                title, chat_id, thread_id,
             )
-            return _text_result(f"Topic updated: {summary}")
+            return _text_result(f"Topic updated: title={title!r}")
 
         tools_list.append(OpenShrimpTool(
             name="edit_topic",
             description=(
-                "Set or update the title and/or icon of the current Telegram "
-                "forum topic. Use this after your first response to set a "
-                "concise title (max 128 chars) summarizing the conversation. "
-                "If the topic changes significantly later, update the title "
-                "again. Optionally set an icon using a standard emoji (e.g. "
-                '"📝", "🔥", "💬", "🤖"). Pass an empty string for icon '
-                "to remove it."
+                "Set or update the title of the current Telegram forum "
+                "topic. Use this after your first response to set a concise "
+                "title (max 128 chars) summarizing the conversation. If the "
+                "topic changes significantly later, update the title again."
             ),
             input_schema=_edit_topic_schema,
             read_only=True,
@@ -1178,6 +1106,8 @@ def create_openshrimp_tools(
         else None
     )
     if _secret_ctx is not None:
+        from open_shrimp.db import ChatScope
+        from open_shrimp.handlers.state import waiting_on_user
         from open_shrimp.hooks import is_path_within_any_directory
         from open_shrimp.secret_entry.api import (
             ENV_KEY_RE,
@@ -1291,9 +1221,10 @@ def create_openshrimp_tools(
 
                 status = "⏱️ expired"
                 try:
-                    written = await asyncio.wait_for(
-                        asyncio.shield(req.outcome), timeout=_SECRET_WAIT,
-                    )
+                    with waiting_on_user(ChatScope(chat_id, thread_id)):
+                        written = await asyncio.wait_for(
+                            asyncio.shield(req.outcome), timeout=_SECRET_WAIT,
+                        )
                     status = "✅ saved" if written else "✖️ cancelled"
                 except asyncio.TimeoutError:
                     pass

@@ -243,6 +243,16 @@ CREATE TABLE IF NOT EXISTS once_claims (
 """
 
 
+#: The status each topic's icon was last set to, by ``topic_status``.
+_CREATE_TOPIC_STATUSES_TABLE = """
+CREATE TABLE IF NOT EXISTS topic_statuses (
+    chat_id INTEGER NOT NULL,
+    message_thread_id INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    PRIMARY KEY (chat_id, message_thread_id)
+)
+"""
+
 _CREATE_QUIET_SCOPES_TABLE = """
 CREATE TABLE IF NOT EXISTS quiet_scopes (
     chat_id INTEGER NOT NULL,
@@ -492,6 +502,7 @@ async def init_db(
     await db.execute(_CREATE_MEETING_JOBS_TABLE)
     await db.execute(_CREATE_ONCE_CLAIMS_TABLE)
     await db.execute(_CREATE_QUIET_SCOPES_TABLE)
+    await db.execute(_CREATE_TOPIC_STATUSES_TABLE)
     await db.execute(_CREATE_TURN_STEPS_TABLE)
     await db.execute(_CREATE_TURN_STEPS_INDEX)
     await db.commit()
@@ -977,6 +988,59 @@ async def set_event_topic(
 async def delete_event_topic(db: aiosqlite.Connection, source: str) -> None:
     """Remove the forum topic mapping for an event source."""
     await db.execute("DELETE FROM event_topics WHERE source = ?", (source,))
+    await db.commit()
+
+
+async def is_delivery_topic(db: aiosqlite.Connection, scope: ChatScope) -> bool:
+    """Whether *scope* is a topic that events or meeting notes are posted to.
+
+    Scheduled tasks share the table but run the agent in their topic, so
+    theirs do not count.
+    """
+    cursor = await db.execute(
+        "SELECT 1 FROM event_topics WHERE chat_id = ? "
+        "AND message_thread_id = ? AND source NOT LIKE 'schedule:%'",
+        (scope.chat_id, _thread_id_to_db(scope.thread_id)),
+    )
+    return await cursor.fetchone() is not None
+
+
+# ---------------------------------------------------------------------------
+# Topic status icons
+# ---------------------------------------------------------------------------
+
+
+async def get_topic_statuses(db: aiosqlite.Connection) -> dict[ChatScope, str]:
+    """The status last put on each topic's icon."""
+    cursor = await db.execute(
+        "SELECT chat_id, message_thread_id, status FROM topic_statuses"
+    )
+    return {
+        ChatScope(chat_id=chat_id, thread_id=thread_id): status
+        for chat_id, thread_id, status in await cursor.fetchall()
+    }
+
+
+async def set_topic_status(
+    db: aiosqlite.Connection, scope: ChatScope, status: str
+) -> None:
+    """Record the status being put on a topic's icon."""
+    await db.execute(
+        "INSERT INTO topic_statuses (chat_id, message_thread_id, status) "
+        "VALUES (?, ?, ?) "
+        "ON CONFLICT (chat_id, message_thread_id) "
+        "DO UPDATE SET status = excluded.status",
+        (scope.chat_id, _thread_id_to_db(scope.thread_id), status),
+    )
+    await db.commit()
+
+
+async def delete_topic_status(db: aiosqlite.Connection, scope: ChatScope) -> None:
+    """Forget a topic's status, once the topic is gone."""
+    await db.execute(
+        "DELETE FROM topic_statuses WHERE chat_id = ? AND message_thread_id = ?",
+        (scope.chat_id, _thread_id_to_db(scope.thread_id)),
+    )
     await db.commit()
 
 

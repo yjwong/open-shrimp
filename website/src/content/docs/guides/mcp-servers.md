@@ -84,7 +84,7 @@ OpenShrimp registers its own MCP server (`openshrimp`) that provides:
 | Tool | Description |
 |------|-------------|
 | `send_file` | Send files to Telegram (photos, documents) |
-| `edit_topic` | Set forum topic title and icon (forum topics only) |
+| `edit_topic` | Set forum topic title (forum topics only) |
 | `create_schedule` | Create a scheduled task |
 | `list_schedules` | List scheduled tasks |
 | `delete_schedule` | Delete a scheduled task |

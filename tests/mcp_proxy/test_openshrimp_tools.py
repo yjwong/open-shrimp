@@ -37,9 +37,6 @@ class FakeBot:
     async def send_photo(self, **kwargs):
         self.documents.append(kwargs)
 
-    async def get_forum_topic_icon_stickers(self):
-        return [SimpleNamespace(emoji="📝", custom_emoji_id="emoji-id")]
-
     async def edit_forum_topic(self, **kwargs):
         self.topic_edits.append(kwargs)
 
@@ -173,7 +170,7 @@ async def test_edit_topic_dispatches_to_registered_scope() -> None:
             client,
             token,
             "tools/call",
-            {"name": "edit_topic", "arguments": {"title": "New Title", "icon": "📝"}},
+            {"name": "edit_topic", "arguments": {"title": "New Title"}},
         )
     finally:
         await client.aclose()
@@ -185,7 +182,6 @@ async def test_edit_topic_dispatches_to_registered_scope() -> None:
             "chat_id": 123,
             "message_thread_id": 456,
             "name": "New Title",
-            "icon_custom_emoji_id": "emoji-id",
         }
     ]
 

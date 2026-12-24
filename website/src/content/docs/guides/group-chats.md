@@ -22,13 +22,27 @@ Telegram forum chats (groups with topics enabled) get special treatment:
 
 - **Each topic is independent** — separate context, session, conversation history, and approval state
 - **No @mention needed** — the bot responds to all messages in forum topics
-- **Topic titles** — Claude can set descriptive topic titles with emoji icons via the `edit_topic` MCP tool
+- **Topic titles** — Claude can set descriptive topic titles via the `edit_topic` MCP tool
 
 This means you can have multiple conversations running in different forum topics, each working on a different project.
 
 ### edit_topic tool
 
-In forum topics, an `edit_topic` MCP tool is automatically registered. Claude can use it to set a concise title (max 128 characters) and an optional icon emoji. This happens automatically — Claude will typically set the topic title based on what you're working on.
+In forum topics, an `edit_topic` MCP tool is automatically registered. Claude can use it to set a concise title (max 128 characters). This happens automatically — Claude will typically set the topic title based on what you're working on.
+
+### Status icons
+
+The bot sets each topic's icon to show what its agent is doing, so you can read the topic list without opening anything:
+
+| Icon | Meaning |
+|---|---|
+| ❗ | Waiting on you: a tool approval, a question or a secret |
+| ⚡ | Working on a turn, or a background task or host monitor is still running |
+| ✅ | Idle |
+
+An icon changes once the new status has held for 3 seconds. Topics get their first icon the next time you use them, and an icon you pick by hand is replaced at the next status change. Inbox topics for event sources and meeting notes keep their own icon.
+
+In a group, the bot needs the **Manage Topics** admin right to change icons.
 
 ## Default and locked contexts
 

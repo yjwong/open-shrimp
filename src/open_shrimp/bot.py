@@ -692,6 +692,10 @@ async def run_bot(
                 )
         asyncio.create_task(_run_orphan_cleanup())
 
+    from open_shrimp.topic_status import TopicStatusIcons
+
+    topic_status_task = asyncio.create_task(TopicStatusIcons(app.bot, db).run())
+
     # Start idle-session sweep so dangling Claude processes get reaped.
     start_idle_sweep()
 
@@ -762,6 +766,7 @@ async def run_bot(
     except asyncio.CancelledError:
         pass
     finally:
+        topic_status_task.cancel()
         if watcher_task:
             watcher_task.cancel()
         # Stop event sources first: the intake bot should go quiet with the
